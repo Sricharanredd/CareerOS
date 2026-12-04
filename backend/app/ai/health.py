@@ -6,9 +6,13 @@ single half-open probe is allowed once the cooldown expires. The breaker is abou
 only; auth/permission use ``disabled``, and rate limits, quota, invalid output and blocked
 content never trip it.
 
-Storage is process-local and guarded by one ``RLock``. A single lock is enough for a personal
-deployment; per-key locks can be added when contention matters. No database, Redis or new
-dependency is involved.
+``InMemoryHealthStore`` is process-local and guarded by one ``RLock``; it is the default and the
+test double. ``app.ai.shared.MysqlHealthStore`` implements the same protocol on two rows per
+provider so multiple workers share one view. No Redis or new dependency is involved.
+
+In shared mode the half-open probe is leased. ``probe_owner`` fences a stale worker: a result whose
+lease was replaced by a newer owner is ignored rather than overwriting newer state. The in-memory
+store keeps its original behaviour and never sets those fields.
 """
 
 from __future__ import annotations
@@ -50,6 +54,8 @@ class BreakerPolicy:
     cooldown_seconds: float = 120.0
     max_cooldown_seconds: float = 900.0
     backoff_multiplier: float = 2.0
+    # A half-open probe that never reports back (worker crash) is reclaimable after this lease.
+    probe_lease_seconds: float = 600.0
 
     @classmethod
     def from_settings(cls, settings: object) -> BreakerPolicy:
@@ -59,6 +65,7 @@ class BreakerPolicy:
             cooldown_seconds=getattr(settings, "ai_breaker_cooldown_seconds", 120.0),
             max_cooldown_seconds=getattr(settings, "ai_breaker_cooldown_max_seconds", 900.0),
             backoff_multiplier=getattr(settings, "ai_breaker_backoff_multiplier", 2.0),
+            probe_lease_seconds=getattr(settings, "ai_health_probe_lease_seconds", 600.0),
         )
 
 
@@ -83,6 +90,9 @@ class HealthRecord:
     opened_at: float | None = None
     cooldown_seconds: float = 0.0
     half_open_in_flight: bool = False
+    # Lease fencing: ``probe_owner`` is the token of the worker that claimed the probe.
+    probe_expires_at: float | None = None
+    probe_owner: str | None = None
     disabled_reason: str | None = None
 
     @property
@@ -212,17 +222,7 @@ class InMemoryHealthStore:
             # Availability is observed at both levels.
             for target in _targets(provider, model):
                 record = self._record(provider, target)
-                record.successes += 1
-                record.consecutive_failures = 0
-                record.last_success_at = now
-                record.recent_outcomes = _append(record.recent_outcomes, "success")
-                _apply_latency(record, latency_ms)
-                if target is None:
-                    # A success closes the breaker and clears a half-open slot. It never
-                    # clears ``disabled_reason``; credential recovery is explicit.
-                    record.opened_at = None
-                    record.cooldown_seconds = 0.0
-                    record.half_open_in_flight = False
+                apply_success(record, latency_ms, now, provider_level=target is None)
 
     def record_failure(
         self,
@@ -243,21 +243,10 @@ class InMemoryHealthStore:
             targets = (model,) if quality_only else _targets(provider, model)
             for target in targets:
                 record = self._record(provider, target)
-                record.last_failure_at = now
-                record.last_failure_class = failure_class
-                record.recent_outcomes = _append(record.recent_outcomes, f"{failure_class}_failure")
-                _apply_latency(record, latency_ms)
-                if failure_class == TRANSIENT:
-                    record.failures += 1
-                    record.consecutive_failures += 1
-                elif failure_class in {AUTH, PERMISSION}:
-                    record.failures += 1
-                    record.disabled_reason = failure_class
-                else:  # QUALITY
-                    record.quality_failures += 1
+                apply_failure(record, failure_class, latency_ms, now)
             provider_record = self._records.get((provider, None))
             if provider_record is not None:
-                _advance_breaker(provider_record, failure_class, policy, now)
+                advance_breaker(provider_record, failure_class, policy, now)
 
     def disable(self, provider: str, model: str | None, reason: str) -> None:
         """Administrative disable. ``reason`` is separate from auth/permission failures."""
@@ -318,18 +307,57 @@ def _apply_latency(record: HealthRecord, latency_ms: float) -> None:
     record.latency_samples += 1
 
 
-def _advance_breaker(
+def apply_success(
+    record: HealthRecord, latency_ms: float, now: float, *, provider_level: bool
+) -> None:
+    """Shared transition used by both stores. Caller holds the lock/row."""
+    record.successes += 1
+    record.consecutive_failures = 0
+    record.last_success_at = now
+    record.recent_outcomes = _append(record.recent_outcomes, "success")
+    _apply_latency(record, latency_ms)
+    if provider_level:
+        # A success closes the breaker and clears a half-open slot. It never clears
+        # ``disabled_reason``; credential recovery is explicit.
+        record.opened_at = None
+        record.cooldown_seconds = 0.0
+        record.half_open_in_flight = False
+        record.probe_expires_at = None
+        # ``probe_owner`` is kept as the fencing token: a stale owner's later result must still
+        # be rejected after this claim has been resolved.
+
+
+def apply_failure(
+    record: HealthRecord, failure_class: FailureClass, latency_ms: float, now: float
+) -> None:
+    """Shared counter transition. Breaker advancement is separate (provider level only)."""
+    record.last_failure_at = now
+    record.last_failure_class = failure_class
+    record.recent_outcomes = _append(record.recent_outcomes, f"{failure_class}_failure")
+    _apply_latency(record, latency_ms)
+    if failure_class == TRANSIENT:
+        record.failures += 1
+        record.consecutive_failures += 1
+    elif failure_class in {AUTH, PERMISSION}:
+        record.failures += 1
+        record.disabled_reason = failure_class
+    else:  # QUALITY
+        record.quality_failures += 1
+
+
+def advance_breaker(
     record: HealthRecord,
     failure_class: FailureClass,
     policy: BreakerPolicy | None,
     now: float,
 ) -> None:
-    """Transitions run on the provider-level record only; the lock is held by the caller."""
+    """Transitions run on the provider-level record only; the caller holds the lock/row."""
     if policy is None or not policy.enabled:
         return
     if failure_class == TRANSIENT:
         if record.half_open_in_flight:
             record.half_open_in_flight = False
+            record.probe_expires_at = None
             record.cooldown_seconds = min(
                 max(record.cooldown_seconds, policy.cooldown_seconds) * policy.backoff_multiplier,
                 policy.max_cooldown_seconds,
@@ -342,6 +370,7 @@ def _advance_breaker(
     # A provider that answered is reachable; a non-transient failure is not an outage.
     if record.half_open_in_flight:
         record.half_open_in_flight = False
+        record.probe_expires_at = None
         record.opened_at = None
         record.cooldown_seconds = 0.0
         record.consecutive_failures = 0

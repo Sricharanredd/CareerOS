@@ -82,6 +82,9 @@ def analyze_with_retry(
     quota: QuotaStore | None = None,
     clock: Callable[[], float] | None = None,
     admit: Callable[[], None] | None = None,
+    max_attempts: int | None = None,
+    on_attempt: Callable[[], None] | None = None,
+    job_id: str | None = None,
 ) -> AnalysisOutput:
     """Run one provider attempt, retrying only the classes the policy allows.
 
@@ -94,13 +97,18 @@ def analyze_with_retry(
     ``admit`` moves admission ownership to the caller (the router). When it is supplied, this
     function does not admit directly, so exactly one owner performs quota and breaker admission
     per attempt. The callable is still invoked immediately before every attempt.
+
+    ``max_attempts`` lets the failover router bound this provider by the remaining global
+    budget. ``on_attempt`` is called only when an adapter call is actually about to happen, so
+    an admission rejection does not consume budget. ``job_id`` is observability only.
     """
     sleeper = sleep or time.sleep
     now = clock or time.monotonic
     policy = BreakerPolicy.from_settings(settings)
     quota_policy = QuotaPolicy.from_settings(settings)
     scope = getattr(provider, "scope", "account")
-    for attempt in range(1, settings.ai_max_attempts + 1):
+    limit = settings.ai_max_attempts if max_attempts is None else max(1, max_attempts)
+    for attempt in range(1, limit + 1):
         if admit is not None:
             admit()
         else:
@@ -108,6 +116,8 @@ def analyze_with_retry(
                 quota.admit(provider.name, provider.model, scope, quota_policy)
             if health is not None:
                 health.admit(provider.name, provider.model, policy)
+        if on_attempt is not None:
+            on_attempt()
         started = now()
         try:
             output = provider.analyze(request)
@@ -115,8 +125,8 @@ def analyze_with_retry(
             elapsed_ms = (now() - started) * 1000
             _record_failure(health, provider, error, elapsed_ms, policy)
             delay = retry_delay_seconds(error, attempt=attempt, settings=settings)
-            _log_attempt(provider, attempt, elapsed_ms, error, delay)
-            if delay is None or attempt >= settings.ai_max_attempts:
+            _log_attempt(provider, attempt, elapsed_ms, error, delay, job_id)
+            if delay is None or attempt >= limit:
                 raise
             sleeper(delay)
             continue
@@ -126,7 +136,7 @@ def analyze_with_retry(
             raise
         elapsed_ms = (now() - started) * 1000
         _record_success(health, provider, elapsed_ms)
-        _log_attempt(provider, attempt, elapsed_ms, None, None)
+        _log_attempt(provider, attempt, elapsed_ms, None, None, job_id)
         return output
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -137,6 +147,7 @@ def _log_attempt(
     elapsed_ms: float,
     error: ProviderError | None,
     delay: float | None,
+    job_id: str | None = None,
 ) -> None:
     """One structured record per attempt. Codes and classes only: never the error message."""
     extra: dict[str, object] = {
@@ -146,6 +157,8 @@ def _log_attempt(
         "latency_ms": round(elapsed_ms, 1),
         "status": "success" if error is None else "failed",
     }
+    if job_id is not None:
+        extra["job_id"] = job_id
     if error is not None:
         extra["code"] = error.code
         failure_class = classify_failure(error)

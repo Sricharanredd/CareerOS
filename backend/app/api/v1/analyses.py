@@ -88,6 +88,18 @@ def cancel_analysis(job_id: str, owner: CurrentOwner, db: DbSession):
     return service.view(service.cancel(db, owner.id, job_id), detail=True)
 
 
+@router.post("/{job_id}/retry", response_model=AnalysisJobView)
+def retry_analysis(
+    job_id: str,
+    owner: CurrentOwner,
+    db: DbSession,
+    background: BackgroundTasks,
+):
+    job = service.retry(db, owner.id, job_id)
+    background.add_task(service.run, job.id)
+    return service.view(job, detail=True)
+
+
 @router.delete("/{job_id}", status_code=204)
 def delete_analysis(job_id: str, owner: CurrentOwner, db: DbSession):
     service.delete(db, owner.id, job_id)

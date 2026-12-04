@@ -72,7 +72,7 @@ export function JobDescriptionsPage() {
   const [search, setSearch] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
-  const [formOpen, setFormOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(searchParams.get("new") === "1");
   const [editing, setEditing] = useState<JobDescription | null>(null);
   const [openId, setOpenId] = useState<string | null>(searchParams.get("open"));
 
@@ -96,6 +96,14 @@ export function JobDescriptionsPage() {
     setSearchParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openId]);
+
+  useEffect(() => {
+    if (searchParams.get("new") !== "1") return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("new");
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   const items = query.data?.items ?? [];
 

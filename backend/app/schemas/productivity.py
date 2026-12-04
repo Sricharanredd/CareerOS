@@ -30,6 +30,9 @@ class ApplicationRef(BaseModel):
     company_name: str
 
 
+FollowUpState = Literal["upcoming", "due_today", "overdue", "completed", "cancelled"]
+
+
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=250)
     description: str | None = Field(default=None, max_length=20_000)
@@ -86,6 +89,7 @@ class FollowUpView(BaseModel):
     due_on: date
     channel: FollowUpChannel
     status: FollowUpStatus
+    state: FollowUpState
     done_at: datetime | None
     is_overdue: bool
     notes: str | None
@@ -119,6 +123,13 @@ class InterviewUpdate(BaseModel):
     location: str | None = Field(default=None, max_length=300)
     link: str | None = Field(default=None, max_length=1000)
     prep_notes: str | None = Field(default=None, max_length=20_000)
+    topics_to_revise: str | None = Field(default=None, max_length=20_000)
+    questions_to_ask: str | None = Field(default=None, max_length=20_000)
+    questions_asked: str | None = Field(default=None, max_length=20_000)
+    questions_unanswered: str | None = Field(default=None, max_length=20_000)
+    improvement_topics: str | None = Field(default=None, max_length=20_000)
+    self_assessment: str | None = Field(default=None, max_length=20_000)
+    next_steps: str | None = Field(default=None, max_length=20_000)
     outcome: InterviewOutcome | None = None
     feedback: str | None = Field(default=None, max_length=20_000)
 
@@ -139,6 +150,13 @@ class InterviewView(BaseModel):
     location: str | None
     link: str | None
     prep_notes: str | None
+    topics_to_revise: str | None
+    questions_to_ask: str | None
+    questions_asked: str | None
+    questions_unanswered: str | None
+    improvement_topics: str | None
+    self_assessment: str | None
+    next_steps: str | None
     outcome: InterviewOutcome
     feedback: str | None
     is_upcoming: bool

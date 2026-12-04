@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -11,8 +11,10 @@ from app.db.base import Base, TimestampMixin, UuidPkMixin, enum_column, timestam
 from app.db.enums import (
     FollowUpChannel,
     FollowUpStatus,
+    ImprovementStatus,
     InterviewOutcome,
     InterviewType,
+    QuestionCategory,
     TaskPriority,
     TaskStatus,
 )
@@ -43,6 +45,13 @@ class Interview(UuidPkMixin, TimestampMixin, Base):
     location: Mapped[str | None] = mapped_column(String(300))
     link: Mapped[str | None] = mapped_column(String(1000))
     prep_notes: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    topics_to_revise: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    questions_to_ask: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    questions_asked: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    questions_unanswered: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    improvement_topics: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    self_assessment: Mapped[str | None] = mapped_column(Text)
+    next_steps: Mapped[str | None] = mapped_column(Text)
     outcome: Mapped[InterviewOutcome] = mapped_column(
         enum_column(InterviewOutcome, length=16),
         nullable=False,
@@ -51,6 +60,65 @@ class Interview(UuidPkMixin, TimestampMixin, Base):
     feedback: Mapped[str | None] = mapped_column(Text)
 
     application: Mapped[Application] = relationship(back_populates="interviews")
+
+
+class InterviewChecklistItem(UuidPkMixin, TimestampMixin, Base):
+    __tablename__ = "interview_checklist_item"
+    __table_args__ = (Index("ix_interview_checklist_interview", "interview_id"),)
+
+    interview_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("interview.id", ondelete="CASCADE"), nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(250), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_at: Mapped[datetime | None] = mapped_column(timestamp_column())
+
+
+class InterviewQuestion(UuidPkMixin, TimestampMixin, Base):
+    __tablename__ = "interview_question"
+    __table_args__ = (
+        Index("ix_interview_question_owner_category", "owner_id", "category"),
+        Index("ix_interview_question_interview", "interview_id"),
+    )
+
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("owner.id", ondelete="CASCADE"), nullable=False
+    )
+    interview_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("interview.id", ondelete="SET NULL")
+    )
+    category: Mapped[QuestionCategory] = mapped_column(
+        enum_column(QuestionCategory), nullable=False, default=QuestionCategory.GENERAL
+    )
+    prompt: Mapped[str] = mapped_column(String(500), nullable=False)
+    notes: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    is_prepared: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    interview: Mapped[Interview | None] = relationship()
+
+
+class ImprovementArea(UuidPkMixin, TimestampMixin, Base):
+    __tablename__ = "improvement_area"
+    __table_args__ = (
+        Index("ix_improvement_area_owner_status", "owner_id", "status"),
+        Index("ix_improvement_area_interview", "interview_id"),
+    )
+
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("owner.id", ondelete="CASCADE"), nullable=False
+    )
+    interview_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("interview.id", ondelete="SET NULL")
+    )
+    title: Mapped[str] = mapped_column(String(250), nullable=False)
+    status: Mapped[ImprovementStatus] = mapped_column(
+        enum_column(ImprovementStatus, length=16),
+        nullable=False,
+        default=ImprovementStatus.NOT_STARTED,
+    )
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    interview: Mapped[Interview | None] = relationship()
 
 
 class FollowUp(UuidPkMixin, TimestampMixin, Base):

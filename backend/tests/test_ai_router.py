@@ -423,6 +423,8 @@ def test_ranking_has_no_invented_cost_or_latency_fields():
         "spec",
         "health_state",
         "quota_state",
+        "consecutive_failures",
+        "latency_ms_ewma",
     }
 
 
@@ -738,7 +740,7 @@ def test_typed_errors_do_not_echo_resume_content(ai_settings, monkeypatch):
     assert canary not in str(exc.value)
 
 
-def test_fallback_setting_does_not_add_candidates(ai_settings):
+def test_fallback_flag_does_not_bypass_privacy_filtering(ai_settings):
     settings = ai_settings(
         ai_allow_cross_provider_fallback=True,
         ai_provider_order="gemini,cloudflare",

@@ -9,8 +9,8 @@ import {
   UserRound,
   Video,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useMemo, useState, useEffect } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -20,6 +20,9 @@ import { Card, PageHeader } from "@/components/ui/Layout";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
 import { Tabs } from "@/components/ui/Tabs";
 import { useToast } from "@/components/ui/Toast";
+import { ImprovementAreasPanel } from "@/features/interviews/ImprovementAreasPanel";
+import { InterviewPrepDrawer } from "@/features/interviews/InterviewPrepDrawer";
+import { QuestionBankPanel } from "@/features/interviews/QuestionBankPanel";
 import { errorMessage } from "@/lib/api";
 import { INTERVIEW_OUTCOME_LABEL, INTERVIEW_TYPE_LABEL } from "@/lib/constants";
 import { formatDate, formatDateTime, formatRelative } from "@/lib/format";
@@ -33,6 +36,7 @@ import {
 import type { Interview, InterviewOutcome, InterviewType } from "@/lib/types";
 
 type Scope = "upcoming" | "past" | "all";
+type View = "schedule" | "questions" | "improvements";
 
 const SCOPES: { value: Scope; label: string }[] = [
   { value: "upcoming", label: "Upcoming" },
@@ -40,10 +44,18 @@ const SCOPES: { value: Scope; label: string }[] = [
   { value: "all", label: "All" },
 ];
 
+const VIEWS: { value: View; label: string }[] = [
+  { value: "schedule", label: "Schedule" },
+  { value: "questions", label: "Question bank" },
+  { value: "improvements", label: "Areas to improve" },
+];
+
 const OUTCOME_TONE: Record<InterviewOutcome, "neutral" | "success" | "danger" | "warning"> = {
   pending: "neutral",
+  completed: "neutral",
   passed: "success",
   failed: "danger",
+  on_hold: "warning",
   cancelled: "warning",
   no_show: "warning",
 };
@@ -72,10 +84,12 @@ function localTimezone(): string {
 
 function InterviewCard({
   interview,
+  onPrepare,
   onOutcome,
   onDelete,
 }: {
   interview: Interview;
+  onPrepare: () => void;
   onOutcome: () => void;
   onDelete: () => void;
 }) {
@@ -138,8 +152,16 @@ function InterviewCard({
               <span className="font-medium text-fg">Feedback:</span> {interview.feedback}
             </p>
           )}
+          {interview.next_steps && (
+            <p className="mt-2 border-l-2 border-line-strong pl-2.5 text-xs leading-relaxed text-muted">
+              <span className="font-medium text-fg">Next steps:</span> {interview.next_steps}
+            </p>
+          )}
         </div>
         <div className="flex items-center justify-end gap-1.5 sm:shrink-0">
+          <Button size="sm" variant="secondary" onClick={onPrepare}>
+            Prepare
+          </Button>
           <Button size="sm" variant="secondary" onClick={onOutcome}>
             {interview.outcome === "pending" ? "Record outcome" : "Edit outcome"}
           </Button>
@@ -159,9 +181,12 @@ function InterviewCard({
 
 export function InterviewsPage() {
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [scope, setScope] = useState<Scope>("upcoming");
+  const [view, setView] = useState<View>("schedule");
+  const [prepTarget, setPrepTarget] = useState<Interview | null>(null);
   const [applicationFilter, setApplicationFilter] = useState("");
-  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(searchParams.get("new") === "1");
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [form, setForm] = useState({
     application_id: "",
@@ -179,6 +204,14 @@ export function InterviewsPage() {
   const [feedback, setFeedback] = useState("");
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Interview | null>(null);
+
+  useEffect(() => {
+    if (searchParams.get("new") !== "1") return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("new");
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   const interviews = useInterviews({
     scope,
@@ -272,7 +305,7 @@ export function InterviewsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Interviews"
-        subtitle="Every conversation on the schedule, with rounds, prep notes and honest outcomes."
+        subtitle="Every conversation on the schedule, with preparation, question practice and honest debriefs."
         actions={
           <>
             {upcomingCount != null && (
@@ -293,17 +326,25 @@ export function InterviewsPage() {
         }
       />
 
-      {applications.data && applicationOptions.length === 0 && (
-        <InlineAlert tone="warning" title="No active applications">
-          Interviews attach to an active application.{" "}
-          <Link to="/applications?new=1" className="underline">
-            Log an application
-          </Link>{" "}
-          first, then come back to schedule the conversation.
-        </InlineAlert>
-      )}
+      <Tabs<View>
+        items={VIEWS.map((item) => ({ value: item.value, label: item.label }))}
+        value={view}
+        onChange={setView}
+      />
 
-      <Card className="overflow-hidden">
+      {view === "schedule" && (
+        <>
+          {applications.data && applicationOptions.length === 0 && (
+            <InlineAlert tone="warning" title="No active applications">
+              Interviews attach to an active application.{" "}
+              <Link to="/applications?new=1" className="underline">
+                Log an application
+              </Link>{" "}
+              first, then come back to schedule the conversation.
+            </InlineAlert>
+          )}
+
+          <Card className="overflow-hidden">
         <div className="flex flex-col gap-3 px-4 pt-3 sm:flex-row sm:items-center sm:justify-between">
           <Tabs<Scope>
             items={SCOPES.map((item) => ({ value: item.value, label: item.label }))}
@@ -365,6 +406,7 @@ export function InterviewsPage() {
                 <InterviewCard
                   key={interview.id}
                   interview={interview}
+                  onPrepare={() => setPrepTarget(interview)}
                   onOutcome={() => openOutcome(interview)}
                   onDelete={() => setDeleteTarget(interview)}
                 />
@@ -373,6 +415,20 @@ export function InterviewsPage() {
           )}
         </div>
       </Card>
+        </>
+      )}
+
+      {view === "questions" && (
+        <Card className="p-4">
+          <QuestionBankPanel />
+        </Card>
+      )}
+
+      {view === "improvements" && (
+        <Card className="p-4">
+          <ImprovementAreasPanel />
+        </Card>
+      )}
 
       <Modal
         open={scheduleOpen}
@@ -583,6 +639,11 @@ export function InterviewsPage() {
         }
         confirmLabel="Delete interview"
         loading={deleteInterview.isPending}
+      />
+
+      <InterviewPrepDrawer
+        interviewId={prepTarget?.id ?? null}
+        onClose={() => setPrepTarget(null)}
       />
     </div>
   );

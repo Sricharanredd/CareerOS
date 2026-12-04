@@ -7,6 +7,7 @@ import {
   Info,
   Lightbulb,
   Loader2,
+  RotateCw,
   Sparkles,
   Target,
   Trash2,
@@ -22,6 +23,7 @@ import { Field, Select, Textarea } from "@/components/ui/Form";
 import { Card, PageHeader, SectionTitle } from "@/components/ui/Layout";
 import { ConfirmDialog } from "@/components/ui/Overlay";
 import { Tabs } from "@/components/ui/Tabs";
+import { useToast } from "@/components/ui/Toast";
 import { errorMessage } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 import {
@@ -32,6 +34,7 @@ import {
   useDeleteAnalysis,
   useJobOptions,
   useResumeScores,
+  useRetryAnalysis,
   useSubmitAnalysis,
 } from "@/lib/queries";
 import type { AnalysisJob, AnalysisStatus, Finding, FindingKind } from "@/lib/types";
@@ -130,7 +133,15 @@ function FindingCard({ finding }: { finding: Finding }) {
   );
 }
 
-function ResultPanel({ job }: { job: AnalysisJob }) {
+function ResultPanel({
+  job,
+  onRetry,
+  retrying,
+}: {
+  job: AnalysisJob;
+  onRetry?: () => void;
+  retrying?: boolean;
+}) {
   if (job.status === "queued" || job.status === "running") {
     return (
       <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
@@ -150,17 +161,20 @@ function ResultPanel({ job }: { job: AnalysisJob }) {
 
   if (job.status === "failed" || job.status === "cancelled" || job.status === "stale") {
     const notConfigured = job.error_code === "ai_not_configured";
+    const unavailable = job.error_code === "ai_unavailable";
     return (
       <InlineAlert
         tone={job.status === "stale" ? "warning" : "danger"}
         title={
           notConfigured
             ? "AI provider not configured"
-            : job.status === "stale"
-              ? "This analysis was superseded"
-              : job.status === "cancelled"
-                ? "Analysis cancelled"
-                : "Analysis failed"
+            : unavailable
+              ? "AI analysis is temporarily unavailable"
+              : job.status === "stale"
+                ? "This analysis was superseded"
+                : job.status === "cancelled"
+                  ? "Analysis cancelled"
+                  : "Analysis failed"
         }
       >
         <p className="leading-relaxed">
@@ -171,11 +185,25 @@ function ResultPanel({ job }: { job: AnalysisJob }) {
         </p>
         {notConfigured && (
           <p className="mt-2 leading-relaxed">
-            Set <code className="rounded bg-danger-soft px-1 py-0.5 text-[12px]">GEMINI_API_KEY</code>{" "}
-            in the backend <code className="rounded bg-danger-soft px-1 py-0.5 text-[12px]">.env</code>{" "}
-            file and restart the API. The analysis is stored, so you can submit it again once the key
-            is present.
+            Set the approved provider credentials in the backend{" "}
+            <code className="rounded bg-danger-soft px-1 py-0.5 text-[12px]">.env</code> file
+            (approve the provider with <code className="rounded bg-danger-soft px-1 py-0.5 text-[12px]">AI_APPROVED_PROVIDERS</code>{" "}
+            and add its key) and restart the API. The analysis is stored, so you can submit it again
+            once the provider is configured.
           </p>
+        )}
+        {job.retryable && onRetry && (
+          <div className="mt-3">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onRetry}
+              loading={retrying}
+              icon={<RotateCw className="h-3.5 w-3.5" aria-hidden />}
+            >
+              Retry analysis
+            </Button>
+          </div>
         )}
       </InlineAlert>
     );
@@ -295,6 +323,7 @@ type JdMode = "saved" | "pasted";
 
 export function AnalyzerPage() {
   const queryClient = useQueryClient();
+  const toast = useToast();
   const [resumeVersionId, setResumeVersionId] = useState("");
   const [jdMode, setJdMode] = useState<JdMode>("saved");
   const [jdId, setJdId] = useState("");
@@ -310,6 +339,7 @@ export function AnalyzerPage() {
   const scores = useResumeScores();
   const activeJob = useAnalysis(activeJobId);
   const submit = useSubmitAnalysis();
+  const retry = useRetryAnalysis();
   const remove = useDeleteAnalysis();
 
   const resumeGroups = useMemo(() => {
@@ -570,7 +600,15 @@ export function AnalyzerPage() {
                   onRetry={() => void activeJob.refetch()}
                 />
               ) : selectedJob ? (
-                <ResultPanel job={selectedJob} />
+                <ResultPanel
+                  job={selectedJob}
+                  retrying={retry.isPending}
+                  onRetry={() =>
+                    retry.mutate(selectedJob.id, {
+                      onError: (error) => toast.error(errorMessage(error)),
+                    })
+                  }
+                />
               ) : null}
             </div>
           </Card>

@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from sqlalchemy.orm import Session
 
 from app.db.enums import ApplicationStatus
+from app.db.models import Owner
 from app.repositories import dashboard as repo
 from app.schemas.dashboard import (
     ActivityItem,
@@ -15,18 +16,23 @@ from app.schemas.dashboard import (
     StatusCount,
     TaskSummary,
     TrendPoint,
+    UpcomingActivity,
     UpcomingInterview,
 )
 
 
-def build(db: Session, owner_id: str) -> DashboardResponse:
+def build(db: Session, owner: Owner) -> DashboardResponse:
+    owner_id = owner.id
     status_counts = repo.status_counts(db, owner_id)
     total, active, archived = repo.totals(db, owner_id)
     conversions = repo.conversions(db, owner_id)
     follow_ups = repo.follow_up_summary(db, owner_id)
     tasks = repo.task_summary(db, owner_id)
-    interviews_scheduled = repo.interviews_scheduled(db, owner_id, now=_now())
-    week_count, month_count = repo.applied_counts(db, owner_id)
+    now = _now()
+    interviews_scheduled = repo.interviews_scheduled(db, owner_id, now=now)
+    interviews_upcoming_applications = repo.interviews_upcoming_applications(db, owner_id, now=now)
+    applied_today, week_count, month_count = repo.applied_counts(db, owner_id)
+    weekly_target = owner.weekly_application_target or 15
 
     offers = status_counts.get(str(ApplicationStatus.OFFER), 0) + status_counts.get(
         str(ApplicationStatus.ACCEPTED), 0
@@ -48,21 +54,27 @@ def build(db: Session, owner_id: str) -> DashboardResponse:
         offers=offers,
         rejections=rejections,
         interviews_scheduled=interviews_scheduled,
+        interviews_upcoming_applications=interviews_upcoming_applications,
         response=_metric(
             conversions["responded"], conversions["submitted"], "applications answered"
         ),
         interview_conversion=_metric(
             conversions["interviewed"],
             conversions["submitted"],
-            "applications reaching an interview",
+            "applications with at least one interview",
         ),
         offer_conversion=_metric(
-            conversions["offered"], conversions["interviewed"], "interviews producing an offer"
+            conversions["offered"],
+            conversions["interviewed"],
+            "applications with an interview that produced an offer",
         ),
         follow_ups=FollowUpSummary(**follow_ups),
         tasks=TaskSummary(**tasks),
         upcoming_interviews=[
             UpcomingInterview(**row) for row in repo.upcoming_interviews(db, owner_id, now=_now())
+        ],
+        upcoming_activities=[
+            UpcomingActivity(**row) for row in repo.upcoming_activities(db, owner_id, now=_now())
         ],
         recent_activity=[ActivityItem(**row) for row in repo.recent_activity(db, owner_id)],
         applications_trend=_trend(db, owner_id),
@@ -71,8 +83,12 @@ def build(db: Session, owner_id: str) -> DashboardResponse:
             if (value := repo.average_days_to_response(db, owner_id)) is not None
             else None
         ),
+        applied_today=applied_today,
         applied_this_week=week_count,
         applied_this_month=month_count,
+        weekly_target=weekly_target,
+        weekly_target_progress=round(week_count / weekly_target, 4) if weekly_target else 0.0,
+        weekly_target_remaining=max(0, weekly_target - week_count),
     )
 
 

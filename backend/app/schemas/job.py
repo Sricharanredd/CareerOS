@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.db.enums import EmploymentType, WorkMode
 from app.schemas.common import ORMModel
 
 
@@ -56,12 +58,31 @@ class JobDescriptionUpdate(BaseModel):
     responsibilities: list[str] | None = None
 
 
+class JobDescriptionExtraction(BaseModel):
+    location: str | None = None
+    work_mode: WorkMode | None = None
+    employment_type: EmploymentType | None = None
+    experience_years: int | None = None
+    experience_evidence: str | None = None
+    education_level: str | None = None
+    education: str | None = None
+    certifications: list[str] = Field(default_factory=list)
+    required_skills: list[str] = Field(default_factory=list)
+    preferred_skills: list[str] = Field(default_factory=list)
+    responsibilities: list[str] = Field(default_factory=list)
+
+
+class JobDescriptionExtractRequest(BaseModel):
+    raw_text: str = Field(min_length=1, max_length=200_000)
+
+
 class JobDescriptionView(ORMModel):
     id: str
     title: str
     location: str | None
     url: str | None
     raw_text: str
+    structured_json: dict[str, Any] | None = None
     seniority: str | None
     employment_type: str | None
     required_skills: list[str] | None

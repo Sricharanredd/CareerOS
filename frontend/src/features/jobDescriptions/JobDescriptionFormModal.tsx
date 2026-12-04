@@ -1,4 +1,4 @@
-import { FileUp, X } from "lucide-react";
+import { FileUp, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -13,9 +13,10 @@ import { errorMessage, fieldErrors } from "@/lib/api";
 import {
   useCreateJobDescription,
   useCreateJobFromFile,
+  useExtractJobDescription,
   useUpdateJobDescription,
 } from "@/lib/queries";
-import type { JobDescription } from "@/lib/types";
+import type { JobDescription, JobDescriptionExtraction } from "@/lib/types";
 
 interface FormState {
   company_id: string;
@@ -58,6 +59,12 @@ function splitList(value: string): string[] | null {
   return items.length ? items : null;
 }
 
+/** Keep the user's text unless they asked to replace it or the field is empty. */
+function pick(current: string, extracted: string | null | undefined, replace: boolean): string {
+  if (!extracted) return current;
+  return replace || !current.trim() ? extracted : current;
+}
+
 export function JobDescriptionFormModal({
   open,
   onClose,
@@ -73,6 +80,7 @@ export function JobDescriptionFormModal({
   const toast = useToast();
   const create = useCreateJobDescription();
   const createFromFile = useCreateJobFromFile();
+  const extractDetails = useExtractJobDescription();
   const update = useUpdateJobDescription(jobDescription?.id ?? "");
 
   const [mode, setMode] = useState<"paste" | "upload">("paste");
@@ -80,6 +88,7 @@ export function JobDescriptionFormModal({
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [companyId, setCompanyId] = useState("");
+  const [extraction, setExtraction] = useState<JobDescriptionExtraction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
@@ -108,12 +117,48 @@ export function JobDescriptionFormModal({
       setFile(null);
       setMode("paste");
     }
+    setExtraction(null);
     setError(null);
     setErrors({});
   }, [open, jobDescription]);
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
+  }
+
+  async function fillFromText(replace: boolean) {
+    const text = form.raw_text.trim();
+    if (!text) return setError("Paste the job description text first.");
+    setError(null);
+    try {
+      const found = await extractDetails.mutateAsync(text);
+      setForm((current) => ({
+        ...current,
+        location: pick(current.location, found.location, replace),
+        employment_type: pick(current.employment_type, found.employment_type, replace),
+        required_skills: pick(
+          current.required_skills,
+          found.required_skills.length ? found.required_skills.join(", ") : null,
+          replace,
+        ),
+        preferred_skills: pick(
+          current.preferred_skills,
+          found.preferred_skills.length ? found.preferred_skills.join(", ") : null,
+          replace,
+        ),
+        responsibilities: pick(
+          current.responsibilities,
+          found.responsibilities.length ? found.responsibilities.join("\n") : null,
+          replace,
+        ),
+      }));
+      setExtraction(found);
+      toast.success(
+        replace ? "Replaced fields with extracted details." : "Filled empty fields from the text.",
+      );
+    } catch (caught) {
+      setError(errorMessage(caught));
+    }
   }
 
   async function submit(event: FormEvent) {
@@ -352,6 +397,62 @@ export function JobDescriptionFormModal({
                 onChange={(event) => set("raw_text", event.target.value)}
               />
             </Field>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                icon={<Sparkles className="h-3.5 w-3.5" />}
+                loading={extractDetails.isPending}
+                onClick={() => void fillFromText(false)}
+              >
+                Extract details
+              </Button>
+              {extraction && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  loading={extractDetails.isPending}
+                  onClick={() => void fillFromText(true)}
+                >
+                  Replace my edits
+                </Button>
+              )}
+              <span className="text-xs text-subdued">
+                Only empty fields are filled. Your edits stay unless you replace them.
+              </span>
+            </div>
+
+            {extraction && (
+              <dl className="grid gap-x-6 gap-y-3 rounded-xl border border-line bg-surface-2/40 p-3.5 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="font-medium text-muted">Experience</dt>
+                  <dd className="mt-0.5 text-fg">
+                    {extraction.experience_years
+                      ? `${extraction.experience_years}+ years`
+                      : extraction.experience_evidence ?? "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted">Education</dt>
+                  <dd className="mt-0.5 text-fg">{extraction.education ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted">Work mode</dt>
+                  <dd className="mt-0.5 text-fg">{extraction.work_mode ?? "—"}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted">Certifications</dt>
+                  <dd className="mt-0.5 text-fg">
+                    {extraction.certifications.length
+                      ? extraction.certifications.join(", ")
+                      : "—"}
+                  </dd>
+                </div>
+              </dl>
+            )}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Required skills" hint="Comma-separated.">

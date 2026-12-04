@@ -67,22 +67,26 @@ function deviceLabel(userAgent: string | null): string {
 
 function ProfileSection() {
   const { owner, updateOwner } = useAuth();
+  const queryClient = useQueryClient();
   const toast = useToast();
   const [fullName, setFullName] = useState(owner?.full_name ?? "");
   const [timezone, setTimezone] = useState(owner?.timezone ?? "UTC");
   const [currency, setCurrency] = useState(owner?.currency ?? "USD");
+  const [weeklyTarget, setWeeklyTarget] = useState(owner?.weekly_application_target ?? 15);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setFullName(owner?.full_name ?? "");
     setTimezone(owner?.timezone ?? "UTC");
     setCurrency(owner?.currency ?? "USD");
-  }, [owner?.full_name, owner?.timezone, owner?.currency]);
+    setWeeklyTarget(owner?.weekly_application_target ?? 15);
+  }, [owner?.full_name, owner?.timezone, owner?.currency, owner?.weekly_application_target]);
 
   const dirty =
     fullName !== (owner?.full_name ?? "") ||
     timezone !== owner?.timezone ||
-    currency !== owner?.currency;
+    currency !== owner?.currency ||
+    weeklyTarget !== (owner?.weekly_application_target ?? 15);
 
   const timezones = useMemo(() => {
     const list = [...COMMON_TIMEZONES];
@@ -97,7 +101,9 @@ function ProfileSection() {
         full_name: fullName.trim() || null,
         timezone,
         currency: currency.toUpperCase(),
+        weekly_application_target: weeklyTarget,
       });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       toast.success("Profile saved.");
     } catch (caught) {
       toast.error(errorMessage(caught));
@@ -151,6 +157,22 @@ function ProfileSection() {
         </Field>
         <Field label="Email">
           <Input value={owner.email} readOnly disabled />
+        </Field>
+        <Field
+          label="Weekly application target"
+          htmlFor="weekly-target"
+          hint="Drives the dashboard progress bar. Between 1 and 200."
+        >
+          <Input
+            id="weekly-target"
+            type="number"
+            min={1}
+            max={200}
+            value={weeklyTarget}
+            onChange={(event) =>
+              setWeeklyTarget(Math.min(200, Math.max(1, Number(event.target.value) || 1)))
+            }
+          />
         </Field>
       </div>
 

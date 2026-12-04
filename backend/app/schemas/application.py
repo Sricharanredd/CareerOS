@@ -16,10 +16,23 @@ from app.db.enums import (
 from app.schemas.common import ORMModel
 
 
+class NewJobDescriptionInput(BaseModel):
+    title: str = Field(min_length=1, max_length=250)
+    raw_text: str = Field(min_length=1, max_length=200_000)
+    location: str | None = Field(default=None, max_length=200)
+    url: str | None = Field(default=None, max_length=1000)
+    seniority: str | None = Field(default=None, max_length=64)
+    employment_type: EmploymentType | None = None
+    required_skills: list[str] | None = None
+    preferred_skills: list[str] | None = None
+    responsibilities: list[str] | None = None
+
+
 class ApplicationCreate(BaseModel):
     company_id: str
     title: str = Field(min_length=1, max_length=250)
     jd_id: str | None = None
+    new_job_description: NewJobDescriptionInput | None = None
     resume_version_id: str | None = None
     location: str | None = Field(default=None, max_length=200)
     employment_type: EmploymentType | None = None
@@ -38,6 +51,8 @@ class ApplicationCreate(BaseModel):
 
     @model_validator(mode="after")
     def _checks(self) -> ApplicationCreate:
+        if self.jd_id and self.new_job_description:
+            raise ValueError("Link an existing job description or paste a new one, not both.")
         if (
             self.salary_min is not None
             and self.salary_max is not None

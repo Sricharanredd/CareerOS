@@ -54,7 +54,11 @@ def create_with_file(
     file_object, payload = storage.save_upload(
         db, owner_id=owner_id, kind=FileKind.RESUME, upload=upload
     )
-    text = storage.extract_text(file_object, payload)
+    try:
+        text = storage.extract_text(file_object, payload)
+    except Exception:
+        storage.delete_file(file_object)
+        raise
     if len(text) < MIN_USEFUL_CHARS:
         storage.delete_file(file_object)
         raise UnprocessableError(
@@ -93,7 +97,11 @@ def add_version(
     file_object, payload = storage.save_upload(
         db, owner_id=owner_id, kind=FileKind.RESUME, upload=upload
     )
-    text = storage.extract_text(file_object, payload)
+    try:
+        text = storage.extract_text(file_object, payload)
+    except Exception:
+        storage.delete_file(file_object)
+        raise
     if len(text) < MIN_USEFUL_CHARS:
         storage.delete_file(file_object)
         raise UnprocessableError(

@@ -13,7 +13,7 @@ from app.ai.health import health_store
 from app.ai.output import AnalysisOutput
 from app.ai.quota import quota_store
 from app.ai.registry import get_provider
-from app.ai.router import route_and_run
+from app.ai.router import route_and_run, route_and_run_chain
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.security import utcnow
@@ -44,11 +44,33 @@ AI_NOT_CONFIGURED = (
     "backend. Resume text is never sent to an unapproved provider."
 )
 
+# Failures a user may sensibly retry with one click. Configuration, privacy, auth, safety
+# and input-size failures are excluded: the same request cannot fix them.
+RETRYABLE_ERROR_CODES = frozenset(
+    {
+        "invalid_json",
+        "invalid_schema",
+        "missing_fields",
+        "empty_response",
+        "truncated_response",
+        "unsupported_response_format",
+        "provider_timeout",
+        "provider_unavailable",
+        "provider_network_error",
+        "provider_rate_limited",
+        "provider_quota_exhausted",
+        "circuit_open",
+        "ai_unavailable",
+        "internal_error",
+        "interrupted",
+    }
+)
+
 
 def submit(db: Session, owner_id: str, payload: AnalysisSubmit) -> tuple[AnalysisJob, bool]:
     """Create or reuse a job. Returns (job, created)."""
     version = _load_version(db, owner_id, payload.resume_version_id)
-    jd, jd_text, jd_title, company_name = _resolve_jd(db, owner_id, payload)
+    jd, jd_text, _jd_title, _company_name = _resolve_jd(db, owner_id, payload)
 
     _require_text(version.extracted_text, "resume")
     _require_text(jd_text, "job description")
@@ -81,6 +103,7 @@ def submit(db: Session, owner_id: str, payload: AnalysisSubmit) -> tuple[Analysi
         existing.status = AnalysisStatus.QUEUED
         existing.error_code = None
         existing.error_message = None
+        existing.error_meta_json = None
         existing.started_at = None
         existing.finished_at = None
         existing.jd_text = jd_text
@@ -121,6 +144,7 @@ def submit(db: Session, owner_id: str, payload: AnalysisSubmit) -> tuple[Analysi
         job.status = AnalysisStatus.FAILED
         job.error_code = denial.code if denial else "ai_not_configured"
         job.error_message = denial.message if denial else AI_NOT_CONFIGURED
+        job.error_meta_json = _safe_error_meta(job, {"stage": "configuration"})
         job.finished_at = utcnow()
         db.commit()
         return _fresh(db, job), True
@@ -144,7 +168,13 @@ def run(job_id: str) -> None:
         try:
             provider = get_provider()
         except ProviderPrivacyDenied as exc:
-            _fail(db, job, code=exc.code, message=exc.message)
+            _fail(
+                db,
+                job,
+                code=exc.code,
+                message=exc.message,
+                diagnostics={"stage": "privacy"},
+            )
             return
         if provider is None:
             _fail(
@@ -152,32 +182,58 @@ def run(job_id: str) -> None:
                 job,
                 code="ai_not_configured",
                 message=AI_NOT_CONFIGURED,
+                diagnostics={"stage": "configuration"},
             )
             return
 
         try:
             settings = get_settings()
-            output = route_and_run(
-                provider,
-                _request_for(job),
-                settings,
-                health=health_store,
-                quota=quota_store,
-            )
+            request = _request_for(job)
+            if settings.ai_routing_enabled and settings.ai_allow_cross_provider_fallback:
+                outcome = route_and_run_chain(
+                    request,
+                    settings,
+                    health=health_store,
+                    quota=quota_store,
+                    job_id=job.id,
+                )
+                output = outcome.output
+                provider_name, model_name = outcome.provider, outcome.model
+            else:
+                output = route_and_run(
+                    provider,
+                    request,
+                    settings,
+                    health=health_store,
+                    quota=quota_store,
+                    job_id=job.id,
+                )
+                provider_name, model_name = provider.name, provider.model
+
             db.refresh(job)
             if job.status != AnalysisStatus.RUNNING:
                 return  # cancelled while the provider was working
+            job.provider = provider_name
+            job.model = model_name
             _store(db, job, output)
             _succeed(db, job)
             logger.info(
                 "analysis succeeded",
-                extra={"job_id": job.id, "provider": provider.name, "score": output.score},
+                extra={"job_id": job.id, "provider": provider_name, "score": output.score},
             )
         except ProviderError as exc:
             logger.warning(
-                "analysis failed", extra={"job_id": job.id, "code": exc.code}, exc_info=False
+                "analysis failed",
+                extra={
+                    "job_id": job.id,
+                    "code": exc.code,
+                    "provider": job.provider,
+                    "model": job.model,
+                    "diagnostics": exc.diagnostics or None,
+                },
+                exc_info=False,
             )
-            _fail(db, job, code=exc.code, message=exc.message)
+            _fail(db, job, code=exc.code, message=exc.message, diagnostics=exc.diagnostics)
         except Exception:  # pragma: no cover - defensive
             logger.exception("analysis crashed", extra={"job_id": job.id})
             _fail(
@@ -185,6 +241,7 @@ def run(job_id: str) -> None:
                 job,
                 code="internal_error",
                 message="The analysis failed unexpectedly. Try again.",
+                diagnostics={"stage": "internal"},
             )
 
 
@@ -202,6 +259,7 @@ def recover_interrupted() -> int:
             job.status = AnalysisStatus.FAILED
             job.error_code = "interrupted"
             job.error_message = "This analysis was interrupted by a restart. Run it again."
+            job.error_meta_json = _safe_error_meta(job, {"stage": "interrupted"})
             job.finished_at = utcnow()
         return len(jobs)
 
@@ -226,6 +284,35 @@ def cancel(db: Session, owner_id: str, job_id: str) -> AnalysisJob:
     )
     db.flush()
     return job
+
+
+def retry(db: Session, owner_id: str, job_id: str) -> AnalysisJob:
+    """Re-queue the same failed row. One user action, one bounded attempt, no new record."""
+    job = get(db, owner_id, job_id)
+    if job.status not in {AnalysisStatus.FAILED, AnalysisStatus.CANCELLED}:
+        raise ConflictError(
+            "Only failed or cancelled analyses can be retried.", code="not_retryable"
+        )
+    if job.status == AnalysisStatus.FAILED and job.error_code not in RETRYABLE_ERROR_CODES:
+        raise ConflictError(
+            "This failure cannot be fixed by retrying. Submit the analysis again instead.",
+            code="not_retryable",
+        )
+    job.status = AnalysisStatus.QUEUED
+    job.error_code = None
+    job.error_message = None
+    job.error_meta_json = None
+    job.started_at = None
+    job.finished_at = None
+    db.flush()
+    audit.record(
+        db,
+        owner_id=owner_id,
+        action="analysis.retry",
+        entity="analysis_job",
+        entity_id=job.id,
+    )
+    return _fresh(db, job)
 
 
 def delete(db: Session, owner_id: str, job_id: str) -> None:
@@ -262,6 +349,9 @@ def view(job: AnalysisJob, *, detail: bool = False) -> AnalysisJobView:
     if detail:
         text = job.jd_text or (jd.raw_text if jd else "") or ""
         excerpt = text[:EXCERPT_CHARS] + ("…" if len(text) > EXCERPT_CHARS else "")
+    retryable = job.status == AnalysisStatus.CANCELLED or (
+        job.status == AnalysisStatus.FAILED and job.error_code in RETRYABLE_ERROR_CODES
+    )
     return AnalysisJobView(
         id=job.id,
         status=job.status,
@@ -288,6 +378,7 @@ def view(job: AnalysisJob, *, detail: bool = False) -> AnalysisJobView:
         attempts=job.attempts,
         error_code=job.error_code,
         error_message=job.error_message,
+        retryable=retryable,
         started_at=job.started_at,
         finished_at=job.finished_at,
         created_at=job.created_at,
@@ -376,6 +467,7 @@ def _succeed(db: Session, job: AnalysisJob) -> None:
     job.finished_at = utcnow()
     job.error_code = None
     job.error_message = None
+    job.error_meta_json = None
     audit.record(
         db,
         owner_id=job.owner_id,
@@ -385,11 +477,29 @@ def _succeed(db: Session, job: AnalysisJob) -> None:
     )
 
 
-def _fail(db: Session, job: AnalysisJob, *, code: str, message: str) -> None:
+def _fail(
+    db: Session,
+    job: AnalysisJob,
+    *,
+    code: str,
+    message: str,
+    diagnostics: dict | None = None,
+) -> None:
     job.status = AnalysisStatus.FAILED
     job.error_code = code[:64]
     job.error_message = message[:2000]
+    job.error_meta_json = _safe_error_meta(job, diagnostics)
     job.finished_at = utcnow()
     audit.record(
         db, owner_id=job.owner_id, action="analysis.fail", entity="analysis_job", entity_id=job.id
     )
+
+
+def _safe_error_meta(job: AnalysisJob, diagnostics: dict | None) -> dict:
+    """Keep only structural facts; never raw output, prompts or document text."""
+    meta = dict(diagnostics or {})
+    meta.setdefault("provider", job.provider)
+    meta.setdefault("model", job.model)
+    meta.setdefault("attempts", job.attempts)
+    meta.setdefault("prompt_version", job.prompt_version)
+    return meta

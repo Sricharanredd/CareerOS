@@ -8,16 +8,19 @@ from __future__ import annotations
 from app.ai.base import AnalysisProvider, ProviderUnavailable
 from app.ai.cloudflare import CloudflareProvider
 from app.ai.gemini import GeminiProvider
+from app.ai.groq import GroqProvider
 from app.core.config import Settings
 
 PROVIDERS: dict[str, type[AnalysisProvider]] = {
     "cloudflare": CloudflareProvider,
     "gemini": GeminiProvider,
+    "groq": GroqProvider,
 }
 
 MODEL_SETTING = {
     "cloudflare": "cloudflare_model",
     "gemini": "gemini_model",
+    "groq": "groq_model",
 }
 
 

@@ -1,8 +1,9 @@
 # Stage 2 — B3 Architecture: Provider Reliability & Intelligent Routing
 
 **Status:** B3 complete (M0–M6). M1–M5 are implemented; §10 (privacy-constrained cross-provider
-fallback) and M7 (multi-worker state) remain deferred. The as-built summary and exact test results are
-in `docs/STAGE2_B3_FINAL_REPORT.md`.
+fallback) remains deferred. M7 (multi-worker state) is implemented after B3 behind
+`AI_SHARED_STATE_ENABLED` (ADR-021). The as-built summary and exact test results are in
+`docs/STAGE2_B3_FINAL_REPORT.md`.
 
 **Companions:** `docs/STAGE2_B3_IMPLEMENTATION_PLAN.md`, `docs/STAGE2_B3_TEST_STRATEGY.md`,
 `docs/STAGE2_B3_ROLLOUT.md`.
@@ -26,8 +27,9 @@ In scope:
 5. Privacy-constrained fallback (opt-in, same gate per destination, disabled by default).
 6. Error taxonomy completion, including the B2 HTTP 403 misclassification.
 
-Out of scope for B3: new providers, new models, paid tiers, Redis, schema changes, new dependencies,
-background schedulers, UI, per-user metering, streaming, ensembles.
+Out of scope for B3: new providers, new models, paid tiers, Redis, schema changes in the B3 core, new
+dependencies, background schedulers, UI, per-user metering, streaming, ensembles. M7 adds its own two
+coordination tables and migration behind a flag; it changes no B3 table.
 
 ---
 
@@ -100,7 +102,8 @@ These are invariants, not preferences. Every component is tested against them.
 5. **Free-only is enforced before the network.** Quota logic never introduces a paid candidate.
 6. **No silent data movement.** Cross-provider fallback is opt-in and off by default.
 7. **One retry owner.** The router owns retries; adapters make one HTTP request per call.
-8. **No new infrastructure.** In-process state, no Redis, no schema change in B3 core.
+8. **No new infrastructure.** In-process state, no Redis, no schema change in B3 core. M7 reuses
+   MySQL and adds two coordination tables behind a flag; it adds no service.
 9. **Observable without content.** Every skip/attempt/failure emits one allowlisted record.
 
 ---
@@ -356,11 +359,15 @@ nobody asked for, and cannot use resume data. A real request is the only probe t
 - B3: process-local `InMemoryHealthStore`, module singleton `health_store`, one `threading.RLock`
   guarding every read/write. `get`/`snapshot` return copies so callers cannot mutate shared state.
 - Behind a `HealthStore` protocol (`get`, `admit`, `abandon`, `record_success`, `record_failure`,
-  `disable`, `recover_credentials`, `snapshot`, `reset`) so a DB/Redis implementation is a drop-in
-  later.
-- Single process today (`uvicorn`, no workers). A restart resets all records; worst case is one extra
-  failed attempt. Multi-worker deployments would give each worker its own view; a shared store is
-  required before horizontal scaling.
+  `disable`, `recover_credentials`, `snapshot`, `reset`) so the MySQL implementation is a drop-in.
+- `AI_SHARED_STATE_ENABLED=true` selects `MysqlHealthStore` (M7): the provider row is
+  `scope_key=''`, model rows use the model id, and every mutation is a short
+  `SELECT ... FOR UPDATE` transaction. Timing is database UTC. The half-open probe carries
+  `probe_expires_at` and `probe_owner`, so it is reclaimed after the lease and a stale owner's result
+  is ignored.
+- Default is still process-local. A restart resets in-memory records; worst case is one extra failed
+  attempt. In shared mode, counters, breaker state and leases survive a restart and only
+  `auth`/`permission` disables are cleared at startup.
 
 ### 6.8 Latency (M2-A)
 
@@ -567,11 +574,15 @@ billing API, no paid escalation and no network call made only to learn quota.
 
 ### 8.7 Storage and limitations
 
-Process-local `InMemoryQuotaStore`, one `RLock`, injectable wall clock, copies on read, no lock held
-during a provider call or retry sleep. No Redis, no schema change, no new dependency.
+Default `InMemoryQuotaStore`: one `RLock`, injectable wall clock, copies on read, no lock held during
+a provider call or retry sleep. No Redis and no new dependency. `AI_SHARED_STATE_ENABLED=true`
+selects `MysqlQuotaStore` (M7), which reuses the same transition functions under a row lock and
+fails closed on admission when the database is unavailable.
 
-- **Restart resets quota to unknown.** Optimistic by design; the worst case is one wasted attempt.
-- **Multi-worker state is not shared.** Each worker observes independently; M7 is out of scope.
+- **Restart resets in-memory quota to unknown.** Optimistic by design; the worst case is one wasted
+  attempt. Shared mode keeps evidence and clears only `auth`/`permission` disables.
+- **Shared mode makes committed state visible to every worker.** Concurrent in-flight requests are
+  still not prevented, and no capacity is reserved.
 - **Cloudflare provides no remaining-quota header.** Cloudflare buckets are `unknown` until a 429 or
   a success; the UI must not display a fabricated remaining number.
 - **No neuron accounting.** The adapter does not estimate neuron usage, so `limit` stays unknown.
@@ -621,7 +632,8 @@ defensive only.
 ## 9. Intelligent routing
 
 **Status: M4 implemented (2026-11-26).** `ai/router.py` owns candidate evaluation, ranking and
-operational admission. Cross-provider fallback remains unimplemented and disabled.
+operational admission. Cross-provider fallback was unimplemented in M4; Stage 5.1 adds it behind
+`AI_ALLOW_CROSS_PROVIDER_FALLBACK=false` (see `docs/STAGE5_1_AI_ROUTING_FAILOVER.md`).
 
 ### 9.1 Decision order (strict)
 
@@ -736,13 +748,13 @@ not admit when `admit` is supplied: exactly one owner per mode. No lock is held 
 
 All are existing strings in `analysis_job.error_code`. No migration.
 
-### 9.7 Fallback stays disabled
+### 9.7 Fallback (Stage 5.1, default off)
 
-`AI_ALLOW_CROSS_PROVIDER_FALLBACK` defaults to `false` and is **not implemented**. Even when true,
-`route_and_run()` attempts only the selected candidate: there is no candidate loop, no second adapter
-and no data movement. Only Cloudflare is approved today, so the decision contains one candidate. A
-Cloudflare failure returns the existing typed error; Gemini, Groq, OpenRouter and OpenAI are never
-contacted.
+`AI_ALLOW_CROSS_PROVIDER_FALLBACK` defaults to `false`. When off, `route_and_run()` attempts only the
+selected candidate, exactly as B3 shipped. Stage 5.1 adds an opt-in `route_and_run_chain()` that
+attempts privacy-approved candidates in ranked order under a global attempt budget. Only Cloudflare
+is approved today, so production still has one candidate; Gemini, Groq, OpenRouter and OpenAI are
+never contacted. See `docs/STAGE5_1_AI_ROUTING_FAILOVER.md` and ADR-022.
 
 ### 9.8 Limitations
 
@@ -753,15 +765,17 @@ contacted.
   is the same provider.
 - **Injected adapters bypass the decision.** A provider outside `AI_PROVIDER_ORDER` keeps M3
   semantics. Production selection (`registry.get_provider()`) can never return one.
-- **Process-local state.** Health and quota views are per worker; M7 remains deferred.
+- **Process-local by default.** Health and quota views are per worker unless
+  `AI_SHARED_STATE_ENABLED=true` selects the M7 MySQL stores.
 
 ---
 
 ## 10. Privacy-constrained fallback
 
-**Status: not implemented (deferred beyond M4).** The M4 router evaluates and ranks candidates but
-executes only the selected one. `AI_ALLOW_CROSS_PROVIDER_FALLBACK` is accepted as configuration and
-must remain `false`; the code does not read it to add candidates or attempts.
+**Status: implemented in Stage 5.1, default off.** The M4 router evaluated and ranked candidates but
+executed only the selected one. Stage 5.1 adds `route_and_run_chain()` behind
+`AI_ALLOW_CROSS_PROVIDER_FALLBACK` (default `false`), re-applying the same gate before every attempt.
+The flag never adds an unapproved candidate. See `docs/STAGE5_1_AI_ROUTING_FAILOVER.md`.
 
 ### 10.1 Rules
 
@@ -881,10 +895,10 @@ of the 403s is an authentication error, yet all of them produced `provider_auth_
 
 | Option | Fit now | Fit later | Decision |
 |---|---|---|---|
-| Process-local memory | Single uvicorn process, personal app, zero infra | Dies with workers/restarts | **B3 choice** |
-| MySQL table | Survives restart, atomic with row locks | Adds latency, migration, cleanup | Deferred; schema change out of scope |
-| Redis | Shared TTL state, atomic counters | New infrastructure + ops | Rejected for B3 |
-| Hybrid (memory hot path + DB snapshot) | Best of both | Complexity | Deferred until multi-worker |
+| Process-local memory | Single uvicorn process, personal app, zero infra | Dies with workers/restarts | **B3 default; still the default after M7** |
+| MySQL table | Survives restart, atomic with row locks | Adds latency, migration, cleanup | **M7 choice (implemented, ADR-021), behind `AI_SHARED_STATE_ENABLED`** |
+| Redis | Shared TTL state, atomic counters | New infrastructure + ops | Rejected; revisit only if multi-host |
+| Hybrid (memory hot path + DB snapshot) | Best of both | Complexity | Not implemented |
 
 **Why memory is acceptable:** worst case after restart is one wasted attempt (breaker `CLOSED`,
 quota optimistic-unknown). The privacy gate, which is the control that matters, is stateless and always
@@ -893,9 +907,14 @@ recomputed. No resume data is cached.
 **Concurrency today:** sync FastAPI endpoints and background tasks run in a threadpool. Each store uses
 a per-key `threading.Lock`; the half-open slot is a boolean guarded by the same lock. No async locks.
 
-**Future multi-worker:** keep `HealthStore`/`QuotaStore` protocols; implement a Redis store with
-`INCR`+`EXPIRE` and a Lua compare-and-set for the half-open token, or a MySQL row with
-`SELECT ... FOR UPDATE`. The router does not change. This is a B4+ decision.
+**Multi-worker (M7): implemented (ADR-021).** `MysqlHealthStore` and `MysqlQuotaStore` reuse the
+existing engine and pool behind `AI_SHARED_STATE_ENABLED` (default `false`), with two tables and one
+reversible migration. The four earlier refinements are resolved: a leased `probe_owner` fences the
+half-open probe; transactions are short and never cover a provider call; timing is database UTC; and
+startup clears only `auth`/`permission` disables while counters, cooldown and quota evidence survive.
+Admission fails closed if the store is unavailable. The router, privacy gate, ranking, error codes and
+API contracts do not change. `docs/STAGE2_B3_M7_ARCHITECTURE_PROPOSAL.md` remains the design of
+record.
 
 **Stale state:** breaker state is time-bounded by cooldown; health counters decay on success; quota
 exhaustion clears when `exhausted_until` passes. A stale `disabled` set is cleared only by restart or
@@ -946,7 +965,8 @@ Defaults preserve B2 behaviour except that the breaker is active (it only matter
 | `AI_RETRY_MAX_DELAY_SECONDS` | `10.0` | M1-B cap; a longer `Retry-After` is terminal |
 | `AI_QUOTA_ENABLED` | `true` | `false` skips quota admission only; evidence still recorded |
 | `AI_ROUTING_ENABLED` | `true` | `false` reproduces the M3 single-provider path exactly |
-| `AI_ALLOW_CROSS_PROVIDER_FALLBACK` | `false` | Accepted for forward compatibility; fallback is not implemented in M4 |
+| `AI_ALLOW_CROSS_PROVIDER_FALLBACK` | `false` | Stage 5.1 opt-in for `route_and_run_chain()`; off preserves M4 exactly |
+| `AI_MAX_TOTAL_ATTEMPTS` | `4` | Stage 5.1 global attempt budget across the provider chain |
 
 Unchanged: `AI_FREE_ONLY=true`, `AI_ALLOW_TRAINING_PROVIDERS=false`,
 `AI_APPROVED_PROVIDERS=cloudflare`, `AI_PROVIDER_ORDER=cloudflare`, Cloudflare 70B model.

@@ -35,14 +35,15 @@ M1 error taxonomy + 403 ─────────┐
 M2 health + breaker ──┐          │
    │                  ├── M4 router attempt loop ── M5 observability ── M6 docs/rollout
 M3 quota ─────────────┘          │
-                                 └── M7 deferred multi-worker persistence (not B3)
+                                 └── M7 multi-worker persistence (after B3, default off)
 ```
 
 - M2 and M3 are independent and can be reviewed in either order.
-- M2-A, M2-B, M3, M4, M5 and M6 are implemented; B3 is complete. M7 remains out of scope.
+- M2-A, M2-B, M3, M4, M5 and M6 are implemented; B3 is complete. M7 is implemented after B3 behind
+  `AI_SHARED_STATE_ENABLED` (ADR-021).
 - M4 depends on M1, M2, M3.
 - M5 depends on M4.
-- M7 is explicitly **not** part of B3; listed so the design does not dead-end.
+- M7 was outside B3; it kept the store protocols so the router did not change.
 
 ---
 
@@ -516,7 +517,8 @@ calls, `attempts=1` and no result; flag-off job success; privacy denial precedes
 ### M3 risks
 
 - **Restart resets quota to unknown.** Accepted: the worst case is one wasted attempt.
-- **Multi-worker state is not shared.** Each process observes independently; M7 is out of scope.
+- **Multi-worker state is not shared by default.** Each process observes independently unless
+  `AI_SHARED_STATE_ENABLED=true` selects the M7 MySQL stores.
 - **No documented remaining-quota header.** Cloudflare buckets are `unknown` until a 429 or a
   success; no UI should show a fabricated number.
 - **No neuron accounting.** The adapter does not estimate neuron usage, so `limit` stays unknown.
@@ -726,6 +728,13 @@ attempts and the terminal; a long chain costs at most one DEBUG line per skipped
 - B3 targeted suite (including privacy): **282 passed in 437.77 s**.
 - Full suite: **350 passed in 509.75 s (0:08:29)**.
 
+### M7 validation
+
+- Ruff (`app tests alembic`): **All checks passed!**
+- `test_ai_shared_state.py`: **11 passed in 17.34 s**.
+- Full suite: **361 passed in 557.96 s (0:09:17)**.
+- Alembic `downgrade` to `c49fce41b47d` then `upgrade head` succeeded on the `_test` schema.
+
 ### Discrepancies recorded
 
 - The plan's M6 section labels §9/§11/§14/§15 as "implementation phases / files / decisions /
@@ -742,15 +751,30 @@ attempts and the terminal; a long chain costs at most one DEBUG line per skipped
 
 ---
 
-## 10. M7 — Deferred: multi-worker persistence (not B3)
+## 10. M7 — Implemented after B3 (ADR-021)
 
-Documented only. When the app runs more than one worker:
+M7 is implemented after B3 as **two MySQL tables behind `AI_SHARED_STATE_ENABLED`, default `false`**.
+The in-memory stores remain the default, the test double and the rollback path; ADR-020 is preserved
+as the historical deferral decision.
 
-- `RedisHealthStore` / `RedisQuotaStore` with `INCR`+`EXPIRE`, Lua CAS for the half-open token; or
-- a MySQL `ai_provider_state` table with `SELECT ... FOR UPDATE`.
+- `ai_provider_health` and `ai_provider_quota`, created by one reversible migration. Existing engine
+  and pool; no Redis, no new service, no new dependency.
+- `MysqlHealthStore`/`MysqlQuotaStore` implement the unchanged protocols and reuse the existing pure
+  transition functions. The router, privacy gate, ranking, error codes and API contracts do not
+  change.
+- Short row-locked transactions, database UTC timing, and a leased `probe_owner` fence for the
+  half-open probe. No lock is held across a provider call or retry sleep.
+- Admission fails closed when the store is unavailable; recording stays best-effort; no DB error
+  reaches the API and there is no silent memory fallback.
+- Startup clears only `auth`/`permission` disables; counters, breaker cooldown and quota evidence
+  survive. Shared quota observations still do not reserve neuron capacity; they only make a committed
+  `3036` exhaustion visible to every worker.
+- Tests: `tests/test_ai_shared_state.py` (11 passed) covers cross-connection persistence, exclusive
+  and leased admission, concurrency, stale-result fencing, fail-closed admission, rollback, restart
+  semantics and wiring. Full suite **361 passed**; migration downgrade/upgrade verified on the
+  `_test` schema.
 
-This requires a schema/infrastructure decision and is out of scope. The `HealthStore`/`QuotaStore`
-protocols exist so this is a local change.
+The `HealthStore`/`QuotaStore` protocols keep this a local change, and the router would not change.
 
 ---
 

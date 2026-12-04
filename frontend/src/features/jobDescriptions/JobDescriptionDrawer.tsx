@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/Button";
 import { ErrorState, InlineAlert, LoadingBlock } from "@/components/ui/Feedback";
 import { ConfirmDialog, Drawer } from "@/components/ui/Overlay";
 import { useToast } from "@/components/ui/Toast";
+import { JobFitPanel } from "@/features/jobDescriptions/JobFitPanel";
 import { downloadFile, errorMessage } from "@/lib/api";
 import { formatDateTime, labelize } from "@/lib/format";
 import {
@@ -220,6 +221,49 @@ export function JobDescriptionDrawer({
               </ul>
             </div>
           ) : null}
+
+          {job.structured_json && (
+            <dl className="grid gap-x-6 gap-y-4 rounded-xl border border-line bg-surface-2/30 p-3.5 sm:grid-cols-2">
+              <div>
+                <dt className="text-[11px] font-medium uppercase tracking-wide text-subdued">
+                  Experience
+                </dt>
+                <dd className="mt-1 text-sm text-fg">
+                  {job.structured_json.experience_years
+                    ? `${job.structured_json.experience_years}+ years`
+                    : job.structured_json.experience_evidence ?? "—"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-medium uppercase tracking-wide text-subdued">
+                  Education
+                </dt>
+                <dd className="mt-1 text-sm text-fg">{job.structured_json.education ?? "—"}</dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-medium uppercase tracking-wide text-subdued">
+                  Work mode
+                </dt>
+                <dd className="mt-1 text-sm text-fg">
+                  {job.structured_json.work_mode ? labelize(job.structured_json.work_mode) : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[11px] font-medium uppercase tracking-wide text-subdued">
+                  Certifications
+                </dt>
+                <dd className="mt-1 text-sm text-fg">
+                  {job.structured_json.certifications.length
+                    ? job.structured_json.certifications.join(", ")
+                    : "—"}
+                </dd>
+              </div>
+            </dl>
+          )}
+
+          <div className="border-t border-line pt-5">
+            <JobFitPanel jobDescriptionId={job.id} />
+          </div>
 
           <div>
             <div className="flex items-center justify-between">

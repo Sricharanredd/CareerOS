@@ -1,18 +1,77 @@
 from __future__ import annotations
 
+import re
+
 from fastapi import UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.security import utcnow
-from app.db.enums import FileKind
+from app.db.enums import EmploymentType, FileKind, WorkMode
 from app.db.models import JobDescription
 from app.repositories import company as company_repo
 from app.repositories import job as job_repo
-from app.schemas.job import JobDescriptionCreate, JobDescriptionUpdate
-from app.services import storage
+from app.schemas.job import JobDescriptionCreate, JobDescriptionExtraction, JobDescriptionUpdate
+from app.services import job_fit, storage
 
 MIN_USEFUL_CHARS = 80
+
+_LOCATION_LINE = re.compile(
+    r"^\s*(?:location|based in|office location)\s*[:\-]\s*(.+?)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_INTERNSHIP = re.compile(r"\bintern(?:ship|s)?\b", re.IGNORECASE)
+_CONTRACT = re.compile(r"\bcontract(?:or)?\b|\bfreelance\b|\bfixed[- ]term\b", re.IGNORECASE)
+_PART_TIME = re.compile(r"\bpart[- ]time\b", re.IGNORECASE)
+_FULL_TIME = re.compile(r"\bfull[- ]time\b|\bpermanent\b", re.IGNORECASE)
+_WORK_MODES = {
+    "remote": WorkMode.REMOTE,
+    "hybrid": WorkMode.HYBRID,
+    "on_site": WorkMode.ONSITE,
+    "onsite": WorkMode.ONSITE,
+}
+
+
+def extract(raw_text: str) -> JobDescriptionExtraction:
+    """Deterministic extraction from posting text. Empty when the text has no signal."""
+    text = (raw_text or "").strip()
+    if not text:
+        return JobDescriptionExtraction()
+
+    location = _location(text)
+    requirements = job_fit.extract_requirements(text, location=location)
+    return JobDescriptionExtraction(
+        location=location,
+        work_mode=_WORK_MODES.get(requirements.work_mode or ""),
+        employment_type=_employment_type(text),
+        experience_years=requirements.experience_years,
+        experience_evidence=requirements.experience_evidence,
+        education_level=(
+            requirements.education_level if requirements.education_mentioned else None
+        ),
+        education=requirements.education_evidence if requirements.education_mentioned else None,
+        certifications=[item.skill for item in requirements.certifications],
+        required_skills=[item.skill for item in requirements.required],
+        preferred_skills=[item.skill for item in requirements.preferred],
+        responsibilities=requirements.responsibilities,
+    )
+
+
+def _location(text: str) -> str | None:
+    match = _LOCATION_LINE.search(text)
+    return match.group(1).strip()[:200] if match else None
+
+
+def _employment_type(text: str) -> EmploymentType | None:
+    if _INTERNSHIP.search(text):
+        return EmploymentType.INTERNSHIP
+    if _CONTRACT.search(text):
+        return EmploymentType.CONTRACT
+    if _PART_TIME.search(text):
+        return EmploymentType.PART_TIME
+    if _FULL_TIME.search(text):
+        return EmploymentType.FULL_TIME
+    return None
 
 
 def create_manual(db: Session, owner_id: str, payload: JobDescriptionCreate) -> JobDescription:
@@ -21,21 +80,38 @@ def create_manual(db: Session, owner_id: str, payload: JobDescriptionCreate) -> 
         raise UnprocessableError(
             "Paste the job description text or upload a file so the JD can be analyzed."
         )
+    extracted = extract(payload.raw_text)
+    provided = payload.model_fields_set
     return job_repo.create(
         db,
         owner_id=owner_id,
         company_id=payload.company_id,
         title=payload.title,
-        location=payload.location,
+        location=payload.location if "location" in provided else extracted.location,
         url=payload.url,
         raw_text=payload.raw_text.strip(),
         seniority=payload.seniority,
-        employment_type=payload.employment_type,
-        required_skills=payload.required_skills,
-        preferred_skills=payload.preferred_skills,
-        responsibilities=payload.responsibilities,
+        employment_type=(
+            payload.employment_type if "employment_type" in provided else extracted.employment_type
+        ),
+        required_skills=(
+            payload.required_skills
+            if "required_skills" in provided
+            else (extracted.required_skills or None)
+        ),
+        preferred_skills=(
+            payload.preferred_skills
+            if "preferred_skills" in provided
+            else (extracted.preferred_skills or None)
+        ),
+        responsibilities=(
+            payload.responsibilities
+            if "responsibilities" in provided
+            else (extracted.responsibilities or None)
+        ),
         notes=payload.notes,
         source_file_id=None,
+        structured_json=extracted.model_dump(mode="json"),
     )
 
 
@@ -46,7 +122,11 @@ def create_from_file(
     file_object, payload = storage.save_upload(
         db, owner_id=owner_id, kind=FileKind.JOB_DESCRIPTION, upload=upload
     )
-    text = storage.extract_text(file_object, payload)
+    try:
+        text = storage.extract_text(file_object, payload)
+    except Exception:
+        storage.delete_file(file_object)
+        raise
     if len(text) < MIN_USEFUL_CHARS:
         storage.delete_file(file_object)
         raise UnprocessableError(
@@ -54,21 +134,23 @@ def create_from_file(
             "text manually instead.",
             details={"extracted_chars": len(text)},
         )
+    extracted = extract(text)
     jd = job_repo.create(
         db,
         owner_id=owner_id,
         company_id=company_id,
         title=title,
-        location=None,
+        location=extracted.location,
         url=None,
         raw_text=text,
         seniority=None,
-        employment_type=None,
-        required_skills=None,
-        preferred_skills=None,
-        responsibilities=None,
+        employment_type=extracted.employment_type,
+        required_skills=extracted.required_skills or None,
+        preferred_skills=extracted.preferred_skills or None,
+        responsibilities=extracted.responsibilities or None,
         notes=None,
         source_file_id=file_object.id,
+        structured_json=extracted.model_dump(mode="json"),
     )
     return jd, len(text)
 
@@ -80,6 +162,9 @@ def update(db: Session, owner_id: str, jd_id: str, payload: JobDescriptionUpdate
         _require_company(db, owner_id, data["company_id"])
     for field, value in data.items():
         setattr(jd, field, value)
+    if "raw_text" in data and data["raw_text"] is not None:
+        extracted = extract(data["raw_text"])
+        jd.structured_json = extracted.model_dump(mode="json") if data["raw_text"].strip() else None
     db.flush()
     return jd
 

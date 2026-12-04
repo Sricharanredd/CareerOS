@@ -62,7 +62,9 @@ def test_only_cloudflare_is_approved_and_free(ai_settings):
     assert settings.ai_free_only is True
     assert settings.ai_allow_training_providers is False
     assert settings.ai_approved_provider_set == {"cloudflare"}
-    assert set(PROVIDERS) == {"cloudflare", "gemini"}
+    # Stage 5.3 adds a Groq adapter, but an implemented adapter is not an approval.
+    assert set(PROVIDERS) == {"cloudflare", "gemini", "groq"}
+    assert settings.ai_groq_enabled is False
 
     candidates = approved_candidates(settings)
     assert [(spec.provider, spec.model_id) for spec in candidates] == [

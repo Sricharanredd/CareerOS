@@ -102,10 +102,26 @@ class InterviewType(StrEnum):
 
 class InterviewOutcome(StrEnum):
     PENDING = "pending"
+    COMPLETED = "completed"
     PASSED = "passed"
     FAILED = "failed"
+    ON_HOLD = "on_hold"
     CANCELLED = "cancelled"
     NO_SHOW = "no_show"
+
+
+class QuestionCategory(StrEnum):
+    TECHNICAL = "technical"
+    BEHAVIORAL = "behavioral"
+    ROLE_SPECIFIC = "role_specific"
+    PROJECT = "project"
+    GENERAL = "general"
+
+
+class ImprovementStatus(StrEnum):
+    NOT_STARTED = "not_started"
+    IN_PROGRESS = "in_progress"
+    IMPROVED = "improved"
 
 
 class FollowUpChannel(StrEnum):

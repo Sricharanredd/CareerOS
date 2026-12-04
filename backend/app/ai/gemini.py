@@ -14,6 +14,7 @@ import httpx
 from app.ai.base import (
     AnalysisProvider,
     AnalysisRequest,
+    ProviderEmptyOutput,
     ProviderError,
     ProviderInvalidOutput,
     ProviderTimeout,
@@ -108,7 +109,7 @@ def _first_text(body: dict) -> str:
             raise ProviderInvalidOutput(
                 "The provider blocked this request. Check the content and try again."
             )
-        raise ProviderInvalidOutput("The provider returned no content.")
+        raise ProviderEmptyOutput("The provider returned no content.")
 
     candidate = candidates[0]
     parts = (candidate.get("content") or {}).get("parts") or []
@@ -119,7 +120,7 @@ def _first_text(body: dict) -> str:
             raise ProviderInvalidOutput(
                 "The provider blocked this request. Check the content and try again."
             )
-        raise ProviderInvalidOutput("The provider returned an empty response.")
+        raise ProviderEmptyOutput("The provider returned an empty response.")
     return text
 
 

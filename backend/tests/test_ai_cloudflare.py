@@ -174,7 +174,7 @@ def test_missing_fields_fail_validation(ai_settings):
     provider, calls = _provider(ai_settings, _respond(_body('{"score": 74}')))
     with pytest.raises(ProviderSchemaError) as error:
         provider.analyze(_request())
-    assert error.value.code == "invalid_schema"
+    assert error.value.code == "missing_fields"
     assert len(calls) == 1
     assert RESUME_MARKER not in str(error.value)
 

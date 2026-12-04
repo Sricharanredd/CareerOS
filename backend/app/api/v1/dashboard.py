@@ -10,4 +10,4 @@ router = CommittingAPIRouter(prefix="/dashboard", tags=["dashboard"])
 
 @router.get("", response_model=DashboardResponse)
 def dashboard(owner: CurrentOwner, db: DbSession):
-    return dashboard_service.build(db, owner.id)
+    return dashboard_service.build(db, owner)

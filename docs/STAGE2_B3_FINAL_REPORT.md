@@ -16,12 +16,14 @@
 B3 replaced a single-shot, privacy-gated provider call with a reliability layer: a typed error
 taxonomy, a passive health manager, a circuit breaker, a quota lifecycle manager, a deterministic
 router that owns admission, and structured observability. The privacy gate remains the first and
-strictest filter. Only Cloudflare is approved, only one provider is ever attempted, and
-cross-provider fallback is not implemented.
+strictest filter. B3 shipped with only Cloudflare approved and cross-provider fallback not
+implemented. Stage 5.1 later adds opt-in failover behind a default-off flag (ADR-022); with one
+approved provider the chain still has one candidate.
 
-The backend suite grew from 143 tests before B3 to **350 passing**. All provider traffic in tests is
-mocked with `httpx.MockTransport`; no live request, credential or quota was used. The application was
-not deployed, and no production behaviour is claimed beyond what the tests prove.
+The backend suite grew from 143 tests before B3 to **350 passing at B3 completion** and **361 passing**
+after the M7 shared-state work (ADR-021). All provider traffic in tests is mocked with
+`httpx.MockTransport`; no live request, credential or quota was used. The application was not deployed,
+and no production behaviour is claimed beyond what the tests prove.
 
 ## 2. Original B3 objectives
 
@@ -49,7 +51,7 @@ implemented scope became reliability and routing; no new provider was approved.
 | M4 | Intelligent router, admission ownership | **Implemented, tested** | `test_ai_router.py` (57) |
 | M5 | Observability | **Implemented, tested** | `test_logging.py` (7), router attempt/skip tests |
 | M6 | Docs, rollout, rollback, final report | **Implemented, documented** | this report, `STAGE2_B3_ROLLOUT.md` |
-| M7 | Multi-worker persistence | **Deferred** | design only, not B3 |
+| M7 | Multi-worker persistence | **Implemented after B3, default off** | `test_ai_shared_state.py` (11), ADR-021 |
 
 ## 4. Final architecture
 
@@ -192,7 +194,7 @@ and `job.error_message`.
 | `AI_BREAKER_BACKOFF_MULTIPLIER` | `2.0` | Cooldown growth |
 | `AI_QUOTA_ENABLED` | `true` | `false` = admission no-op, evidence still recorded |
 | `AI_ROUTING_ENABLED` | `true` | `false` = M3 path exactly |
-| `AI_ALLOW_CROSS_PROVIDER_FALLBACK` | `false` | Accepted, never read to add candidates or attempts |
+| `AI_ALLOW_CROSS_PROVIDER_FALLBACK` | `false` | Inert in B3; Stage 5.1 opts in to controlled failover when true |
 | `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` | unset | Credential presence; never logged |
 | `CLOUDFLARE_MODEL` | 70B instruct fp8 fast | Must match a verified registry row |
 | `LOG_LEVEL` | `INFO` | `DEBUG` shows skip records |
@@ -241,7 +243,9 @@ All tests offline; no live provider call.
 | `test_ai_router.py` | **57 passed** |
 | `test_logging.py` | **7 passed** |
 | B3 targeted suite (router, privacy, quota, breaker, health, retry, baseline, integration, Cloudflare, providers, analysis, analytics, logging) | **282 passed in 437.77 s** |
-| Full backend suite | **350 passed in 509.75 s (0:08:29)** |
+| Full backend suite at B3 completion | **350 passed in 509.75 s (0:08:29)** |
+| `test_ai_shared_state.py` (M7) | **11 passed in 17.34 s** |
+| Full backend suite after M7 | **361 passed in 557.96 s (0:09:17)** |
 
 Baseline before B3: 143 tests. Growth: +207. No skipped or xfailed tests.
 
@@ -258,26 +262,46 @@ observability allowlist and canaries; B2 characterization.
 
 ## 15. Known limitations
 
-1. **Process-local state.** Breaker and quota are per worker; multi-worker sharing is M7.
+1. **Process-local by default.** Breaker and quota are per worker unless
+   `AI_SHARED_STATE_ENABLED=true` selects the M7 MySQL stores.
 2. **No active health probe.** Recovery happens on a real request after cooldown.
 3. **No remaining-quota truth.** Cloudflare publishes no usable header; the bucket stays unknown
    until an authoritative signal.
 4. **Capability/context is a filter, not a rank score** — a model that cannot hold the request is
    ineligible.
-5. **Cross-provider fallback is not implemented.** The flag is inert.
+5. **Cross-provider fallback was not implemented in B3.** Stage 5.1 adds it behind
+   `AI_ALLOW_CROSS_PROVIDER_FALLBACK=false`; it is mock-verified because only one provider is approved.
 6. **Single approved provider**, so multi-provider ranking is exercised only by synthetic tests.
 7. **No log aggregation/sampling/retention**; skips are DEBUG and invisible at INFO.
 8. **No metrics/histograms**, only per-attempt `latency_ms`.
 9. **No encryption at rest, DB TLS, HSTS or backup retention** — inherited Stage 2 gaps.
 10. **403 remap is a deliberate contract change** (see §10).
 
-## 16. Deferred M7 functionality
+## 16. M7 shared state (implemented after B3, ADR-021)
 
-- `RedisHealthStore` / `RedisQuotaStore` or a MySQL `ai_provider_state` table for shared state.
-- Atomic cross-worker half-open probe and quota admission (`INCR`+`EXPIRE`, Lua CAS, or
-  `SELECT ... FOR UPDATE`).
-- Requires an infrastructure/schema decision; the `HealthStore`/`QuotaStore` protocols make it a
-  local change.
+**Decision (ADR-021): implemented behind `AI_SHARED_STATE_ENABLED`, default `false`.** ADR-020 is
+preserved as the historical deferral decision.
+
+- Two tables, `ai_provider_health` and `ai_provider_quota`, plus one reversible Alembic migration.
+  The existing MySQL 8 engine and pool are reused: no Redis, no new service, no new dependency.
+- `MysqlHealthStore`/`MysqlQuotaStore` implement the unchanged protocols and reuse the existing pure
+  transition functions, so breaker and quota semantics cannot drift. In-memory remains the default,
+  the test double and the rollback path.
+- Half-open admission is atomic across workers and leased (`AI_HEALTH_PROBE_LEASE_SECONDS`, default
+  600 s) with a `probe_owner` fence. Timing is database-authoritative UTC. No lock is held across a
+  provider call or retry sleep.
+- Admission fails closed when the store is unavailable; recording stays best-effort; no database error
+  reaches the API. There is no silent in-memory fallback while shared mode is on.
+- Restart clears only `auth`/`permission` disables; counters, breaker cooldown and quota evidence
+  survive. Shared quota observations still do **not** reserve neuron capacity or invent a remaining
+  number; they only make a committed `3036` exhaustion visible to every worker.
+- Tests: 11 new tests cover persistence across store instances, exclusive and leased half-open
+  probes, concurrent admission, stale-result fencing, `3036` protection, fail-closed admission,
+  rollback, restart semantics, observational quota and startup wiring. Migration `downgrade` then `upgrade` was verified on the
+  `_test` schema.
+- Design of record: `docs/STAGE2_B3_M7_ARCHITECTURE_PROPOSAL.md`.
+
+The `HealthStore`/`QuotaStore` protocols kept this a local change; the router did not change.
 
 Also deferred: second approved provider and its privacy notice, active probes, per-user metering, a
 UI provider selector, background retry scheduling, embeddings, any paid tier.
@@ -287,12 +311,14 @@ UI provider selector, background retry scheduling, embeddings, any paid tier.
 **Ready to deploy behind the documented switch, not proven in production.**
 
 What is proven: privacy-first eligibility, no unapproved egress, deterministic routing, admission
-ownership, typed errors, bounded retry, quota/breaker behaviour, redaction, B2 compatibility, and a
-green 350-test suite.
+ownership, typed errors, bounded retry, quota/breaker behaviour, redaction, B2 compatibility, the
+shared-store semantics under independent connections and concurrent probe claims, and a green
+361-test suite.
 
 What is not proven: a live call through the **B3** routing/breaker/quota path (B2's post-token live
 analysis succeeded on 2026-11-24, but B3 made no live request, so its new paths are proven only with
-mocks); live 403 classification; real quota exhaustion/breaker trips; multi-worker behaviour;
+mocks); live 403 classification; real quota exhaustion/breaker trips; **a deployed multi-worker run**
+with shared state enabled (the MySQL path is proven by tests, not by a second live process);
 production log volume; and any load or latency target. Production-only checks are marked NOT
 PERFORMED in the rollout doc.
 
@@ -300,7 +326,9 @@ Automated tests passing is necessary but not sufficient for a production-readine
 
 ## 18. Outstanding user decisions
 
-1. **M7 scope:** shared state now, or accept single-worker operation?
+1. **M7 scope — resolved (ADR-021):** MySQL-backed shared state is implemented behind
+   `AI_SHARED_STATE_ENABLED` (default `false`); enabling it in a multi-worker deployment remains an
+   operational decision.
 2. **Second provider:** approve one (with a privacy notice) or keep the single-provider availability
    trade-off?
 3. **B4 key rotation:** confirm every credential pasted in chat is treated as burned.
@@ -315,4 +343,6 @@ Automated tests passing is necessary but not sufficient for a production-readine
 
 M6 deliverables are complete: the AI architecture sections were updated to the as-built, the B2 403
 compatibility note was recorded, rollout and rollback procedures were written, local verification was
-run, and this report records the exact state. B3 is complete at M6. M7 was not started.
+run, and this report records the exact state. B3 is complete at M6. M7 is implemented after B3 by
+ADR-021 as two MySQL tables behind `AI_SHARED_STATE_ENABLED` (default `false`); the full suite is
+**361 passed** and the migration is reversible. ADR-020 remains as the historical deferral record.

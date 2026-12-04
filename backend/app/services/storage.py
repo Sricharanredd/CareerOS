@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,8 @@ from app.core.errors import PayloadTooLargeError, UnprocessableError
 from app.core.security import utcnow
 from app.db.enums import FileKind
 from app.db.models import FileObject
+
+logger = logging.getLogger("careeros.storage")
 
 PDF_MAGIC = b"%PDF-"
 ZIP_MAGIC = b"PK\x03\x04"
@@ -30,7 +33,8 @@ class Sniffed:
 
 
 def _sniff(prefix: bytes, payload: bytes, filename: str) -> Sniffed:
-    if prefix.startswith(PDF_MAGIC):
+    # The PDF spec allows the header to appear within the first 1024 bytes.
+    if PDF_MAGIC in payload[:1024]:
         return Sniffed("application/pdf", "pdf")
     if prefix.startswith(ZIP_MAGIC):
         try:
@@ -100,7 +104,11 @@ def save_upload(
         created_at=utcnow(),
     )
     db.add(file_object)
-    db.flush()
+    try:
+        db.flush()
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
     return file_object, payload
 
 
@@ -133,13 +141,35 @@ def extract_text(file_object: FileObject, payload: bytes | None = None) -> str:
 def _extract_pdf(payload: bytes) -> str:
     try:
         from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
+    except ImportError as exc:
+        raise UnprocessableError(
+            "PDF support is not available on this server. Upload a DOCX or TXT file, "
+            "or ask the administrator to install the PDF dependency.",
+            code="pdf_support_unavailable",
+        ) from exc
 
+    try:
         reader = PdfReader(io.BytesIO(payload))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise UnprocessableError(
+                "This PDF is password-protected. Remove the password and upload it again.",
+                code="pdf_encrypted",
+            )
         pages = [(page.extract_text() or "") for page in reader.pages]
         return "\n\n".join(pages)
-    except Exception as exc:
+    except UnprocessableError:
+        raise
+    except PdfReadError as exc:
         raise UnprocessableError(
-            "The PDF could not be read. It may be encrypted or corrupted."
+            "This file is not a readable PDF. Re-export it as a text-based PDF and try again.",
+            code="pdf_invalid",
+        ) from exc
+    except Exception as exc:
+        logger.warning("Unexpected PDF extraction failure: %s", exc, exc_info=True)
+        raise UnprocessableError(
+            "The PDF could not be processed. Re-export it as a text-based PDF and try again.",
+            code="pdf_parse_failed",
         ) from exc
 
 

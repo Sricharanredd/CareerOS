@@ -12,7 +12,7 @@ interface AuthContextValue {
   owner: OwnerProfile | null;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  updateOwner: (patch: Partial<Pick<OwnerProfile, "full_name" | "timezone" | "currency" | "theme">>) => Promise<OwnerProfile>;
+  updateOwner: (patch: Partial<Pick<OwnerProfile, "full_name" | "timezone" | "currency" | "theme" | "weekly_application_target">>) => Promise<OwnerProfile>;
   reloadOwner: () => Promise<void>;
   setTheme: (theme: Theme) => Promise<void>;
 }
@@ -98,7 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession, queryClient]);
 
   const updateOwner = useCallback(
-    async (patch: Partial<Pick<OwnerProfile, "full_name" | "timezone" | "currency" | "theme">>) => {
+    async (patch: Partial<Pick<OwnerProfile, "full_name" | "timezone" | "currency" | "theme" | "weekly_application_target">>) => {
       const updated = await api.patch<OwnerProfile>("/auth/me", patch);
       setOwner(updated);
       return updated;

@@ -62,8 +62,17 @@ class Settings(BaseSettings):
     ai_quota_enabled: bool = True
     # Router (M4). Disabled reproduces the M3 single-provider path exactly.
     ai_routing_enabled: bool = True
-    # Reserved for a later milestone. M4 never enables cross-provider fallback.
+    # Stage 5.1: controlled cross-provider failover. Off by default so the M4 single-provider
+    # path and its error codes are unchanged until the operator opts in.
     ai_allow_cross_provider_fallback: bool = False
+    # Global HTTP-attempt budget across every provider in one logical request. Per-provider
+    # retries remain bounded by ai_max_attempts; this prevents an unbounded provider chain.
+    ai_max_total_attempts: int = Field(default=4, ge=1, le=10)
+    # M7: share health/quota state across workers through MySQL. Off by default so a single
+    # worker and the test suite keep the process-local stores unchanged.
+    ai_shared_state_enabled: bool = False
+    # A half-open probe whose worker died is reclaimable after this lease.
+    ai_health_probe_lease_seconds: float = Field(default=600.0, ge=30, le=3600)
     prompt_version: str = "analysis-v1"
 
     cloudflare_api_token: str | None = None
@@ -72,6 +81,12 @@ class Settings(BaseSettings):
 
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
+
+    # Stage 5.3: Groq is implemented but disabled. Enabling this flag is not approval; the
+    # privacy gate in ``ai/privacy.py`` and the registry row remain authoritative.
+    ai_groq_enabled: bool = False
+    groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-120b"
 
     @field_validator("secret_key")
     @classmethod

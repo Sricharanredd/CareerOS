@@ -21,10 +21,21 @@ import { Link } from "react-router-dom";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/ui/Feedback";
 import { Card, PageHeader, SectionTitle } from "@/components/ui/Layout";
 import { SegmentedControl } from "@/components/ui/Tabs";
-import { STATUS_DOT, STATUS_LABEL, STATUS_ORDER } from "@/lib/constants";
+import {
+  INTERVIEW_OUTCOME_LABEL,
+  STATUS_DOT,
+  STATUS_LABEL,
+  STATUS_ORDER,
+} from "@/lib/constants";
 import { formatDate, formatMonth, formatRelative } from "@/lib/format";
-import { useAnalytics } from "@/lib/queries";
-import type { Analytics, ConversionMetric } from "@/lib/types";
+import { useAnalytics, useCareerAnalytics } from "@/lib/queries";
+import type {
+  Analytics,
+  AnalyticsRangePreset,
+  CareerAnalytics,
+  ConversionMetric,
+  KpiMetric,
+} from "@/lib/types";
 
 function percent(rate: number | null): string {
   if (rate == null) return "Not enough data";
@@ -155,7 +166,7 @@ function Distribution({
   emptyLabel,
   dot,
 }: {
-  rows: { id: string; label: string; count: number; dotClass?: string }[];
+  rows: { id: string; label: string; count: number; dotClass?: string; detail?: string }[];
   emptyLabel: string;
   dot?: boolean;
 }) {
@@ -183,13 +194,529 @@ function Distribution({
             />
           </div>
           <span className="w-8 text-right text-[13px] font-medium text-fg tabular-nums">{row.count}</span>
+          {row.detail && (
+            <span className="w-10 text-right text-[11px] text-subdued tabular-nums">{row.detail}</span>
+          )}
         </li>
       ))}
     </ul>
   );
 }
 
+const RANGE_OPTIONS: { value: AnalyticsRangePreset; label: string }[] = [
+  { value: "7d", label: "7 days" },
+  { value: "30d", label: "30 days" },
+  { value: "90d", label: "90 days" },
+  { value: "6m", label: "6 months" },
+  { value: "year", label: "This year" },
+  { value: "all", label: "All time" },
+];
+
+function rangeCaption(range: CareerAnalytics["range"]): string {
+  if (range.start == null) return `All records through ${formatDate(range.end)}`;
+  return `${formatDate(range.start)} – ${formatDate(range.end)}`;
+}
+
+function bucketPoints(
+  points: { start: string; count: number }[],
+  granularity: "day" | "week" | "month",
+) {
+  return points.map((point) => {
+    const label =
+      granularity === "month"
+        ? formatMonth(point.start)
+        : granularity === "week"
+          ? `Week of ${formatDate(point.start)}`
+          : formatDate(point.start);
+    return {
+      key: point.start,
+      label,
+      shortLabel: granularity === "month" ? formatMonth(point.start) : formatDate(point.start),
+      value: point.count,
+    };
+  });
+}
+
+function deltaHint(metric: KpiMetric, unit: string): string {
+  if (metric.previous == null || metric.delta == null) {
+    return "No comparison period for this range";
+  }
+  if (metric.delta === 0) {
+    return `Same as the previous period (${metric.previous} ${unit})`;
+  }
+  const sign = metric.delta > 0 ? "+" : "";
+  return `${sign}${metric.delta} ${unit} vs ${metric.previous} in the previous period`;
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone?: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <dt className="text-muted">{label}</dt>
+      <dd className={clsx("font-semibold tabular-nums", tone ?? "text-fg")}>{value}</dd>
+    </div>
+  );
+}
+
 export function AnalyticsPage() {
+  return (
+    <div className="space-y-6">
+      <CareerAnalytics />
+      <div className="border-t border-line pt-6">
+        <WorkspaceInsights />
+      </div>
+    </div>
+  );
+}
+
+function CareerAnalytics() {
+  const [range, setRange] = useState<AnalyticsRangePreset>("30d");
+  const query = useCareerAnalytics(range);
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Analytics"
+        subtitle="Career metrics computed from your own records. Every ratio appears only when its denominator exists."
+        actions={
+          <SegmentedControl<AnalyticsRangePreset>
+            ariaLabel="Analytics date range"
+            value={range}
+            onChange={setRange}
+            options={RANGE_OPTIONS}
+          />
+        }
+      />
+
+      {query.isLoading ? (
+        <LoadingBlock label="Computing career analytics…" />
+      ) : query.isError ? (
+        <ErrorState
+          message="Career analytics could not be loaded."
+          onRetry={() => void query.refetch()}
+        />
+      ) : (
+        <CareerAnalyticsBody data={query.data!} />
+      )}
+    </div>
+  );
+}
+
+function CareerAnalyticsBody({ data }: { data: CareerAnalytics }) {
+  const apps = data.applications;
+  const conversion = data.conversion;
+  const interviews = data.interviews;
+  const follow = data.follow_ups;
+  const weekly = data.weekly_target;
+  const overview = data.overview;
+
+  return (
+    <div className="space-y-6">
+      <SectionTitle title="Overview" hint={`${rangeCaption(data.range)} · compared with the previous period when available`} />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <MetricCard
+          label="Applications submitted"
+          value={overview.submitted.value}
+          hint={deltaHint(overview.submitted, "applications")}
+          icon={<Send className="h-4 w-4" aria-hidden />}
+        />
+        <MetricCard
+          label="Interviews scheduled"
+          value={overview.interviews_scheduled.value}
+          hint={deltaHint(overview.interviews_scheduled, "interviews")}
+          icon={<CalendarCheck className="h-4 w-4" aria-hidden />}
+        />
+        <MetricCard
+          label="Interviews completed"
+          value={overview.interviews_completed.value}
+          hint={deltaHint(overview.interviews_completed, "interviews")}
+          icon={<CalendarCheck className="h-4 w-4" aria-hidden />}
+        />
+        <MetricCard
+          label="Offers"
+          value={overview.offers.value}
+          hint={deltaHint(overview.offers, "offers")}
+          icon={<Gauge className="h-4 w-4" aria-hidden />}
+        />
+        <MetricCard
+          label="Application → interview"
+          value={percent(conversion.rate)}
+          hint={
+            conversion.denominator === 0
+              ? "No submitted applications in this range"
+              : `${conversion.numerator} of ${conversion.denominator} submitted applications${
+                  conversion.previous_rate != null
+                    ? ` · ${percent(conversion.previous_rate)} previous`
+                    : ""
+                }`
+          }
+          icon={<TrendingUp className="h-4 w-4" aria-hidden />}
+        />
+        <MetricCard
+          label="Weekly target"
+          value={`${weekly.actual} / ${weekly.target}`}
+          hint={
+            weekly.week_complete
+              ? `Week complete · ${percent(weekly.achievement)} achieved`
+              : `Current week in progress · ${percent(weekly.achievement)} · ${weekly.remaining} remaining`
+          }
+          icon={<Target className="h-4 w-4" aria-hidden />}
+        />
+      </div>
+
+      <section className="space-y-4">
+        <SectionTitle
+          title="Applications"
+          hint={`${rangeCaption(data.range)} · submission date cohort`}
+        />
+        <div className="grid gap-4 xl:grid-cols-3">
+          <Card className="p-5 xl:col-span-2">
+            <SectionTitle
+              title="Submission trend"
+              hint={`Grouped by ${apps.trend_granularity}. Empty buckets show zero.`}
+            />
+            <div className="mt-6">
+              <Chart
+                points={bucketPoints(apps.submission_trend, apps.trend_granularity)}
+                valueLabel={(value) =>
+                  `${value} ${value === 1 ? "application" : "applications"}`
+                }
+                color="bg-accent/80"
+                emptyLabel="No applications submitted in this range"
+              />
+            </div>
+          </Card>
+
+          <Card className="p-5">
+            <SectionTitle
+              title="Pipeline by status"
+              hint={`${apps.cohort_size} submitted applications in range`}
+            />
+            <div className="mt-4">
+              <Distribution
+                dot
+                emptyLabel="No submitted applications in this range"
+                rows={STATUS_ORDER.map((status) => {
+                  const row = apps.by_status.find((item) => item.status === status);
+                  return {
+                    id: status,
+                    label: STATUS_LABEL[status],
+                    count: row?.count ?? 0,
+                    detail: percent(row?.share ?? null),
+                    dotClass: STATUS_DOT[status],
+                  };
+                })}
+              />
+            </div>
+            <p className="mt-3 text-[11px] text-subdued">
+              {apps.archived_count === 0
+                ? "No archived applications in your workspace."
+                : `${apps.archived_count} archived ${
+                    apps.archived_count === 1 ? "application is" : "applications are"
+                  } excluded from this cohort and shown separately.`}
+            </p>
+          </Card>
+
+          <Card className="p-5">
+            <SectionTitle
+              title="Performance counts"
+              hint="Counts are independent; no status is assumed from another."
+            />
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
+              <Stat label="With interviews" value={apps.performance.with_interviews} />
+              <Stat label="Without interviews" value={apps.performance.without_interviews} />
+              <Stat label="With offers" value={apps.performance.with_offers} />
+              <Stat label="Rejected" value={apps.performance.rejected} />
+              <Stat label="Awaiting response" value={apps.performance.awaiting_response} />
+              <Stat label="Archived (all time)" value={apps.archived_count} />
+            </dl>
+          </Card>
+
+          <Card className="p-5 xl:col-span-2">
+            <SectionTitle
+              title="Monthly submissions"
+              hint="Calendar months; the current month is partial."
+            />
+            <div className="mt-6">
+              <Chart
+                points={bucketPoints(apps.monthly, "month")}
+                valueLabel={(value) =>
+                  `${value} ${value === 1 ? "application" : "applications"}`
+                }
+                color="bg-teal/75"
+                emptyLabel="No applications submitted in this range"
+              />
+            </div>
+          </Card>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <SectionTitle
+          title="Interviews"
+          hint={`Interviews scheduled in ${rangeCaption(data.range)}`}
+        />
+        <div className="grid gap-4 xl:grid-cols-3">
+          <Card className="p-5">
+            <SectionTitle title="Volume" hint="Interviews scheduled in this range." />
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
+              <Stat label="Total" value={interviews.volume.total} />
+              <Stat label="Completed" value={interviews.volume.completed} />
+              <Stat label="Cancelled" value={interviews.volume.cancelled} />
+              <Stat label="Pending" value={interviews.volume.pending} />
+              <Stat label="Upcoming (all)" value={interviews.volume.upcoming} />
+            </dl>
+            <p className="mt-3 text-[11px] text-subdued">
+              Completed covers interviews that took place: completed, passed, rejected or on hold.
+              Upcoming counts every future scheduled interview, outside this range too.
+            </p>
+          </Card>
+
+          <Card className="p-5">
+            <SectionTitle title="Outcomes" hint="Recorded outcome for interviews in range." />
+            <div className="mt-4">
+              <Distribution
+                emptyLabel="No interviews scheduled in this range"
+                rows={interviews.outcomes.map((row) => ({
+                  id: row.outcome,
+                  label: INTERVIEW_OUTCOME_LABEL[row.outcome],
+                  count: row.count,
+                }))}
+              />
+            </div>
+          </Card>
+
+          <Card className="p-5">
+            <SectionTitle title="Success rate" hint="Passed ÷ interviews with a final decision." />
+            <p
+              className={clsx(
+                "mt-4 font-semibold tracking-tight",
+                interviews.success.rate == null
+                  ? "text-lg text-subdued"
+                  : "text-3xl text-fg tabular-nums",
+              )}
+            >
+              {percent(interviews.success.rate)}
+            </p>
+            <p className="mt-1 text-xs text-muted">
+              {interviews.success.rate == null
+                ? "Not enough final decisions yet."
+                : `${interviews.success.passed} passed of ${
+                    interviews.success.passed + interviews.success.rejected
+                  } interviews with a final decision.`}
+            </p>
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
+              <Stat label="Passed" value={interviews.success.passed} tone="text-teal" />
+              <Stat label="Rejected" value={interviews.success.rejected} />
+            </dl>
+            <p className="mt-3 text-[11px] text-subdued">
+              Pending, cancelled, on-hold and no-show interviews never enter the denominator.
+            </p>
+          </Card>
+
+          <Card className="p-5 xl:col-span-3">
+            <SectionTitle
+              title="Interview trend"
+              hint={`Grouped by ${interviews.trend_granularity}.`}
+            />
+            <div className="mt-6">
+              <Chart
+                points={bucketPoints(interviews.trend, interviews.trend_granularity)}
+                valueLabel={(value) =>
+                  `${value} ${value === 1 ? "interview" : "interviews"}`
+                }
+                color="bg-teal/75"
+                emptyLabel="No interviews scheduled in this range"
+              />
+            </div>
+          </Card>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <SectionTitle
+          title="Follow-ups"
+          hint="Current snapshot of every follow-up on a non-archived application."
+        />
+        <div className="grid gap-4 xl:grid-cols-3">
+          <Card className="p-5">
+            <SectionTitle title="Completion rate" hint="Completed ÷ all recorded follow-ups." />
+            <p
+              className={clsx(
+                "mt-4 font-semibold tracking-tight",
+                follow.completion_rate == null
+                  ? "text-lg text-subdued"
+                  : "text-3xl text-fg tabular-nums",
+              )}
+            >
+              {percent(follow.completion_rate)}
+            </p>
+            <p className="mt-1 text-xs text-muted">
+              {follow.total === 0
+                ? "No follow-ups recorded yet."
+                : `${follow.completed} of ${follow.total} follow-ups completed.`}
+            </p>
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
+              <Stat label="Completed" value={follow.completed} tone="text-teal" />
+              <Stat label="Cancelled" value={follow.cancelled} />
+              <Stat label="Overdue" value={follow.overdue} tone="text-danger" />
+              <Stat label="Due today" value={follow.due_today} />
+              <Stat label="Upcoming" value={follow.upcoming} />
+            </dl>
+          </Card>
+
+          <Card className="p-5 xl:col-span-2">
+            <SectionTitle
+              title="Overdue backlog trend"
+              hint={`Follow-ups that were overdue, by ${data.applications.trend_granularity}, up to today.`}
+            />
+            <div className="mt-6">
+              <Chart
+                points={bucketPoints(follow.overdue_trend, data.applications.trend_granularity)}
+                valueLabel={(value) =>
+                  `${value} overdue ${value === 1 ? "follow-up" : "follow-ups"}`
+                }
+                color="bg-danger/70"
+                emptyLabel="No overdue follow-ups in this range"
+              />
+            </div>
+          </Card>
+        </div>
+      </section>
+
+      <section className="space-y-4">
+        <SectionTitle
+          title="Weekly performance"
+          hint={`${formatDate(weekly.week_start)} – ${formatDate(
+            weekly.week_end,
+          )} · Monday to Sunday`}
+        />
+        <div className="grid gap-4 xl:grid-cols-3">
+          <Card className="p-5">
+            <SectionTitle
+              title="This week's target"
+              hint={weekly.week_complete ? "Week complete." : "Current week is still in progress."}
+            />
+            <div className="mt-4 grid grid-cols-2 gap-3 text-[13px]">
+              <Stat label="Target" value={weekly.target} />
+              <Stat label="Actual" value={weekly.actual} />
+              <Stat label="Remaining" value={weekly.remaining} />
+            </div>
+            <div className="mt-4">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-[13px] text-muted">Achievement</span>
+                <span className="text-lg font-semibold tabular-nums text-fg">
+                  {percent(weekly.achievement)}
+                </span>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-2">
+                {weekly.achievement != null && (
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-accent to-teal"
+                    style={{ width: `${Math.min(100, Math.round(weekly.achievement * 100))}%` }}
+                  />
+                )}
+              </div>
+            </div>
+            <p className="mt-3 text-[11px] text-subdued">
+              {weekly.week_complete
+                ? "The week has ended, so this is the final count."
+                : "The current week is incomplete; compare it with finished weeks in the trend."}
+            </p>
+          </Card>
+
+          <Card className="p-5 xl:col-span-2">
+            <SectionTitle title="Weekly submissions" hint="Applications submitted per Monday-started week." />
+            <div className="mt-6">
+              <Chart
+                points={weekly.trend.map((point) => ({
+                  key: point.week,
+                  label: `Week of ${formatDate(point.week)}`,
+                  shortLabel: formatDate(point.week),
+                  value: point.count,
+                }))}
+                valueLabel={(value) =>
+                  `${value} of ${weekly.target} target ${
+                    value === 1 ? "application" : "applications"
+                  }`
+                }
+                color="bg-accent/80"
+                emptyLabel="No weekly submissions recorded in this range"
+              />
+            </div>
+            {weekly.trend.length > 0 && (
+              <ul className="mt-4 flex flex-wrap gap-2">
+                {weekly.trend.slice(-8).map((point) => (
+                  <li
+                    key={point.week}
+                    className={clsx(
+                      "rounded-full border px-2.5 py-1 text-[11px] tabular-nums",
+                      point.is_current
+                        ? "border-accent/40 bg-accent-soft text-accent"
+                        : point.met
+                          ? "border-teal/40 bg-teal-soft text-teal"
+                          : "border-line bg-surface-2 text-muted",
+                    )}
+                  >
+                    {formatDate(point.week)} · {point.count}/{point.target}
+                    {point.is_current ? " · current" : point.met ? " · met" : ""}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </div>
+      </section>
+
+      <Card className="p-5">
+        <SectionTitle title="How these are calculated" hint="No weighting, estimates or AI." />
+        <dl className="mt-4 grid gap-4 text-xs leading-relaxed sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            {
+              term: "Submitted",
+              body: "Applications with a submission date, not saved, on or before the range end. Archived applications are excluded.",
+            },
+            {
+              term: "Application → interview",
+              body: "Distinct submitted applications with at least one interview ÷ distinct submitted applications in the range.",
+            },
+            {
+              term: "Interview success",
+              body: "Passed interviews ÷ (passed + rejected). Pending, cancelled, on-hold and no-show interviews are excluded.",
+            },
+            {
+              term: "Follow-up completion",
+              body: "Completed follow-ups ÷ (completed + cancelled + overdue + due today + upcoming). Future follow-ups are upcoming, never overdue.",
+            },
+            {
+              term: "Weekly target",
+              body: "Submitted applications whose submission date falls in the current Monday–Sunday week ÷ the weekly target in settings.",
+            },
+            {
+              term: "Previous period",
+              body: "The equally long window immediately before the selected range. All-time ranges have no comparison.",
+            },
+          ].map((item) => (
+            <div key={item.term}>
+              <dt className="flex items-center gap-1.5 font-medium text-fg">
+                <Target className="h-3.5 w-3.5 text-subdued" aria-hidden />
+                {item.term}
+              </dt>
+              <dd className="mt-1 text-muted">{item.body}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-4 flex items-start gap-1.5 rounded-lg bg-surface-2/60 px-3 py-2 text-[11px] text-subdued">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          A zero count is real data. “Not enough data” means the denominator is zero, so a rate
+          would be misleading. Follow-ups are a current snapshot; the date range does not hide
+          upcoming work.
+        </p>
+      </Card>
+    </div>
+  );
+}
+
+function WorkspaceInsights() {
   const query = useAnalytics();
   const [trend, setTrend] = useState<"weekly" | "monthly">("weekly");
 
@@ -236,16 +763,19 @@ export function AnalyticsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Analytics"
-        subtitle="Every number here is computed from your own records. Ratios appear only when there is a denominator."
-        actions={
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-muted">
-            <Activity className="h-3.5 w-3.5" aria-hidden />
-            Updated {formatRelative(data.generated_at)}
-          </span>
-        }
-      />
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight text-fg">Preparation & activity</h2>
+          <p className="mt-1 text-xs text-muted">
+            Fixed 12-week and 6-month windows for preparation, tasks and time. These are not
+            date-filtered by the career range above.
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-muted">
+          <Activity className="h-3.5 w-3.5" aria-hidden />
+          Updated {formatRelative(data.generated_at)}
+        </span>
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard

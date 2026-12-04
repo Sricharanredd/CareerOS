@@ -21,12 +21,37 @@ logger = logging.getLogger("careeros")
 REQUEST_ID_HEADER = "X-Request-ID"
 
 
+def _use_shared_ai_state() -> None:
+    """M7: swap the process-local singletons for the MySQL-backed stores.
+
+    Rebinding the existing module attributes keeps both the store interfaces and the test
+    monkeypatch points (``app.services.analysis.health_store``) unchanged.
+    """
+    from app.ai import cloudflare, groq, health, quota
+    from app.ai.shared import MysqlHealthStore, MysqlQuotaStore
+
+    shared_health = MysqlHealthStore()
+    shared_quota = MysqlQuotaStore()
+    health.health_store = shared_health
+    quota.quota_store = shared_quota
+    analysis_service.health_store = shared_health
+    analysis_service.quota_store = shared_quota
+    cloudflare.quota_store = shared_quota
+    groq.quota_store = shared_quota
+    # A restart clears only credential disables; counters, breaker cooldown and quota evidence
+    # survive so a crash loop cannot reset an active outage.
+    shared_health.clear_credential_disables()
+    logger.info("shared ai state enabled", extra={"event": "shared_ai_state_enabled"})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level)
     version = assert_mysql_8()
     recovered = analysis_service.recover_interrupted()
+    if settings.ai_shared_state_enabled:
+        _use_shared_ai_state()
     logger.info(
         "careeros started",
         extra={"mysql": version, "env": settings.careeros_env, "recovered_analyses": recovered},

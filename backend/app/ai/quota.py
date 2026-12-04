@@ -165,7 +165,7 @@ class InMemoryQuotaStore:
             bucket = self._buckets.get(_key(provider, model, scope))
             if bucket is None:
                 return QuotaBucket(provider, _scope(scope), _scope_key(model, scope))
-            _expire(bucket, self._clock())
+            expire_bucket(bucket, self._clock())
             return replace(bucket)
 
     def observe(
@@ -178,48 +178,9 @@ class InMemoryQuotaStore:
         now = self._clock()
         with self._lock:
             bucket = self._record(provider, model, scope)
-            _expire(bucket, now)
+            expire_bucket(bucket, now)
             bucket.updates += 1
-            if bucket.exhausted_source == PROTECTED_EXHAUSTION:
-                # A documented daily exhaustion (3036) is authoritative until its reset.
-                # Rate limits, capacity errors, malformed evidence and even an explicit
-                # available-capacity observation cannot clear or shorten that window.
-                return
-            bucket.observed_at = now
-            bucket.source = observation.source
-            if _valid(observation.limit):
-                bucket.limit = observation.limit
-            if observation.unit:
-                bucket.unit = observation.unit
-            if _valid(observation.resets_at):
-                bucket.resets_at = observation.resets_at
-            if _valid(observation.retry_after_seconds):
-                bucket.rate_limited_until = now + observation.retry_after_seconds
-
-            if observation.exhausted:
-                # Exhaustion outranks a contradictory Retry-After or remaining count, and the
-                # old remaining count is stale: after the reset the amount is unknown, not > 0.
-                bucket.rate_limited_until = None
-                bucket.remaining = None
-                if _valid(observation.exhausted_until):
-                    # A reset that has already passed means the window is over, not active.
-                    active = observation.exhausted_until > now
-                    bucket.exhausted_until = observation.exhausted_until if active else None
-                    bucket.exhausted_unknown_reset = False
-                    bucket.exhausted_source = observation.source if active else None
-                else:
-                    # No usable reset time: stay blocked until a new observation recovers it.
-                    bucket.exhausted_until = None
-                    bucket.exhausted_unknown_reset = True
-                    bucket.exhausted_source = observation.source
-                return
-
-            if observation.remaining is not None and _valid(observation.remaining):
-                bucket.remaining = observation.remaining
-            if bucket.remaining is not None and bucket.remaining > 0:
-                bucket.exhausted_until = None
-                bucket.exhausted_unknown_reset = False
-                bucket.exhausted_source = None
+            apply_observation(bucket, observation, now)
 
     def observe_success(self, provider: str, model: str | None, scope: QuotaScope) -> None:
         """A served request proves quota was available; it does not reveal how much is left.
@@ -230,17 +191,9 @@ class InMemoryQuotaStore:
         now = self._clock()
         with self._lock:
             bucket = self._record(provider, model, scope)
-            _expire(bucket, now)
+            expire_bucket(bucket, now)
             bucket.updates += 1
-            if bucket.exhausted_source == PROTECTED_EXHAUSTION:
-                return
-            bucket.observed_at = now
-            bucket.source = "success"
-            bucket.exhausted_until = None
-            bucket.exhausted_unknown_reset = False
-            bucket.exhausted_source = None
-            bucket.rate_limited_until = None
-            bucket.remaining = None
+            apply_success_observation(bucket, now)
 
     def admit(
         self,
@@ -257,23 +210,15 @@ class InMemoryQuotaStore:
             bucket = self._buckets.get(_key(provider, model, scope))
             if bucket is None:
                 return
-            _expire(bucket, now)
-            if bucket.exhausted_unknown_reset:
-                raise ProviderQuotaExhausted(QUOTA_EXHAUSTED_MESSAGE)
-            if bucket.exhausted_until is not None:
-                raise ProviderQuotaExhausted(
-                    QUOTA_EXHAUSTED_MESSAGE,
-                    retry_after_seconds=max(0.0, bucket.exhausted_until - now),
-                )
-            if bucket.remaining is not None and bucket.remaining <= 0:
-                raise ProviderQuotaExhausted(QUOTA_EXHAUSTED_MESSAGE)
+            expire_bucket(bucket, now)
+            check_admission(bucket, now)
 
     def snapshot(self) -> dict[tuple[str, str], QuotaBucket]:
         now = self._clock()
         with self._lock:
             result: dict[tuple[str, str], QuotaBucket] = {}
             for key, bucket in self._buckets.items():
-                _expire(bucket, now)
+                expire_bucket(bucket, now)
                 result[key] = replace(bucket)
             return result
 
@@ -343,7 +288,7 @@ def _valid(value: float | None) -> bool:
     return value is not None and math.isfinite(float(value)) and value >= 0
 
 
-def _expire(bucket: QuotaBucket, now: float) -> None:
+def expire_bucket(bucket: QuotaBucket, now: float) -> None:
     """Lazy expiry. Never invents capacity; only stops blocking on a window that has passed."""
     if bucket.exhausted_until is not None and now >= bucket.exhausted_until:
         bucket.exhausted_until = None
@@ -355,6 +300,76 @@ def _expire(bucket: QuotaBucket, now: float) -> None:
         bucket.resets_at = None
         if bucket.remaining is not None and bucket.remaining <= 0:
             bucket.remaining = None
+
+
+def apply_observation(bucket: QuotaBucket, observation: QuotaObservation, now: float) -> None:
+    """Shared evidence transition. Caller holds the lock/row and has already counted the update."""
+    if bucket.exhausted_source == PROTECTED_EXHAUSTION:
+        # A documented daily exhaustion (3036) is authoritative until its reset.
+        # Rate limits, capacity errors, malformed evidence and even an explicit
+        # available-capacity observation cannot clear or shorten that window.
+        return
+    bucket.observed_at = now
+    bucket.source = observation.source
+    if _valid(observation.limit):
+        bucket.limit = observation.limit
+    if observation.unit:
+        bucket.unit = observation.unit
+    if _valid(observation.resets_at):
+        bucket.resets_at = observation.resets_at
+    if _valid(observation.retry_after_seconds):
+        bucket.rate_limited_until = now + observation.retry_after_seconds
+
+    if observation.exhausted:
+        # Exhaustion outranks a contradictory Retry-After or remaining count, and the
+        # old remaining count is stale: after the reset the amount is unknown, not > 0.
+        bucket.rate_limited_until = None
+        bucket.remaining = None
+        if _valid(observation.exhausted_until):
+            # A reset that has already passed means the window is over, not active.
+            active = observation.exhausted_until > now
+            bucket.exhausted_until = observation.exhausted_until if active else None
+            bucket.exhausted_unknown_reset = False
+            bucket.exhausted_source = observation.source if active else None
+        else:
+            # No usable reset time: stay blocked until a new observation recovers it.
+            bucket.exhausted_until = None
+            bucket.exhausted_unknown_reset = True
+            bucket.exhausted_source = observation.source
+        return
+
+    if observation.remaining is not None and _valid(observation.remaining):
+        bucket.remaining = observation.remaining
+    if bucket.remaining is not None and bucket.remaining > 0:
+        bucket.exhausted_until = None
+        bucket.exhausted_unknown_reset = False
+        bucket.exhausted_source = None
+
+
+def apply_success_observation(bucket: QuotaBucket, now: float) -> None:
+    """A served request proves availability; it never reveals or refills capacity."""
+    if bucket.exhausted_source == PROTECTED_EXHAUSTION:
+        return
+    bucket.observed_at = now
+    bucket.source = "success"
+    bucket.exhausted_until = None
+    bucket.exhausted_unknown_reset = False
+    bucket.exhausted_source = None
+    bucket.rate_limited_until = None
+    bucket.remaining = None
+
+
+def check_admission(bucket: QuotaBucket, now: float) -> None:
+    """Reject only known exhaustion; unknown stays permitted and is never treated as zero."""
+    if bucket.exhausted_unknown_reset:
+        raise ProviderQuotaExhausted(QUOTA_EXHAUSTED_MESSAGE)
+    if bucket.exhausted_until is not None:
+        raise ProviderQuotaExhausted(
+            QUOTA_EXHAUSTED_MESSAGE,
+            retry_after_seconds=max(0.0, bucket.exhausted_until - now),
+        )
+    if bucket.remaining is not None and bucket.remaining <= 0:
+        raise ProviderQuotaExhausted(QUOTA_EXHAUSTED_MESSAGE)
 
 
 def _key(provider: str, model: str | None, scope: QuotaScope) -> tuple[str, str]:

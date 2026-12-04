@@ -15,7 +15,9 @@ from app.schemas.application import (
     ApplicationView,
     StatusChangeRequest,
 )
+from app.schemas.job import JobDescriptionCreate
 from app.services import audit
+from app.services import job_description as jd_service
 
 EDITABLE_FIELDS = (
     "title",
@@ -65,8 +67,26 @@ def create(db: Session, owner_id: str, payload: ApplicationCreate) -> Applicatio
             },
         )
 
+    if payload.new_job_description is not None:
+        new = payload.new_job_description
+        jd = jd_service.create_manual(
+            db,
+            owner_id,
+            JobDescriptionCreate(
+                company_id=company.id,
+                **new.model_dump(exclude_unset=True),
+            ),
+        )
+
     data: dict[str, Any] = payload.model_dump(
-        exclude={"duplicate_override", "company_id", "jd_id", "resume_version_id", "status"}
+        exclude={
+            "duplicate_override",
+            "company_id",
+            "jd_id",
+            "new_job_description",
+            "resume_version_id",
+            "status",
+        }
     )
     data.update(
         company_id=company.id,

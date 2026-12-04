@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -67,6 +67,19 @@ class TrendPoint(BaseModel):
     count: int
 
 
+class UpcomingActivity(BaseModel):
+    kind: Literal["follow_up", "interview", "task"]
+    id: str
+    application_id: str | None
+    application_title: str | None
+    company_name: str | None
+    title: str
+    due_on: date | None
+    due_at: datetime | None
+    status: str
+    is_overdue: bool
+
+
 class DashboardResponse(BaseModel):
     total_applications: int
     active_applications: int
@@ -76,17 +89,23 @@ class DashboardResponse(BaseModel):
     offers: int
     rejections: int
     interviews_scheduled: int
+    interviews_upcoming_applications: int
     response: ConversionMetric
     interview_conversion: ConversionMetric
     offer_conversion: ConversionMetric
     follow_ups: FollowUpSummary
     tasks: TaskSummary
     upcoming_interviews: list[UpcomingInterview]
+    upcoming_activities: list[UpcomingActivity]
     recent_activity: list[ActivityItem]
     applications_trend: list[TrendPoint]
     average_days_to_response: float | None
+    applied_today: int
     applied_this_week: int
     applied_this_month: int
+    weekly_target: int
+    weekly_target_progress: float
+    weekly_target_remaining: int
 
 
 class ExportPayload(BaseModel):

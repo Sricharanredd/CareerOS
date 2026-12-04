@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Index, String, Text
+from sqlalchemy import ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.security import utcnow
@@ -24,6 +24,9 @@ class Owner(UuidPkMixin, TimestampMixin, Base):
         enum_column(Theme, length=16),
         nullable=False,
         default=Theme.SYSTEM,
+    )
+    weekly_application_target: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=15, server_default="15"
     )
     last_login_at: Mapped[datetime | None] = mapped_column(timestamp_column())
 

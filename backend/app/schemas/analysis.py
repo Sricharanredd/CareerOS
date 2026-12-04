@@ -58,6 +58,7 @@ class AnalysisJobView(BaseModel):
     attempts: int
     error_code: str | None
     error_message: str | None
+    retryable: bool = False
     started_at: datetime | None
     finished_at: datetime | None
     created_at: datetime

@@ -33,6 +33,7 @@ tests/
   test_ai_health.py           # M2-A: passive health recording and states
   test_ai_breaker.py          # M2-B: transitions, concurrency, retry integration
   test_ai_quota.py            # M3: store, parser, rate-limit vs exhaustion, admission
+  test_ai_shared_state.py     # M7: MySQL stores, leasing, concurrency, fail-closed admission
   test_ai_routing.py          # NEW
   test_ai_privacy.py          # existing, unchanged
   test_ai_cloudflare.py       # existing, extended for 403/classes and one request
@@ -398,9 +399,9 @@ expectation.
 | Live Cloudflare 429/quota | would consume the free allowance and needs approval |
 | Production deployment / rollout | not performed in B3; the procedure is in `docs/STAGE2_B3_ROLLOUT.md` |
 | Real provider outage | not reproducible; mocked at the adapter boundary |
-| Multi-worker shared state | not in B3 (memory-only) |
-| Cross-provider fallback | not implemented in M4; enabling it would move resume data to another processor |
-| Redis/MySQL store | not implemented |
+| Deployed multi-worker run | the M7 stores are tested with independent connections and threads, but no second live process was started |
+| Cross-provider fallback | not implemented in M4; Stage 5.1 adds mocked failover tests. Live failover needs a second approved processor |
+| Redis store | rejected; MySQL is the M7 backend |
 | Load / latency SLO | needs paid capacity; contradicts free-only |
 | Prompt quality across resumes | B2 scope; one synthetic case already validated |
 | UI behaviour | no frontend change |
@@ -412,12 +413,20 @@ expectation.
 - Every row in §3 has a test or is explicitly waived above.
 - All tests are deterministic, offline and order-independent.
 - The privacy invariant (P12–P13) is asserted in at least two layers: router unit and API integration.
-- M4 routing is deterministic and owns quota/breaker admission; fallback remains disabled.
+- M4 routing is deterministic and owns quota/breaker admission; fallback remains disabled by
+  default and is covered by Stage 5.1 mocked tests when opted in.
 - M5 emits one structured skip/attempt record and one terminal record per job; no content field is
   allowlisted.
 - The B2 suite passes with the breaker flag off.
 - No test prints or asserts on a real credential, account id, resume text or provider body.
 - `ruff check app tests alembic` clean.
-- Final counts: router **57 passed**, logging **7 passed**, B3 targeted **282 passed**, full **350 passed**.
-- M6 documentation matches the code; the rollout/rollback procedure is documented and production-only
-  checks are marked NOT PERFORMED.
+- Final counts at B3 completion: router **57 passed**, logging **7 passed**, B3 targeted **282
+  passed**, full **350 passed**.
+- M7 adds `test_ai_shared_state.py`: **11 passed**; full suite **361 passed**.
+  Coverage: persistence across store instances, exclusive and leased half-open admission, concurrent
+  probe claims with independent connections, stale-result fencing, `3036` protection, fail-closed
+  admission on a broken engine, transaction rollback, restart semantics, observational quota, and
+  startup wiring. The
+  migration is verified `downgrade` then `upgrade` on the `_test` schema.
+- M6/M7 documentation matches the code; the rollout/rollback procedure is documented and
+  production-only checks are marked NOT PERFORMED.

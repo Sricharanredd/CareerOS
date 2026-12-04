@@ -100,10 +100,14 @@ MODELS: tuple[ModelSpec, ...] = (
         free_tier=True,
         json_output=True,
         context_tokens=131_072,
-        scope="model",
-        retention="<=30d abuse logs; ZDR available",
-        trains_on_content="unknown",
-        notes="Conditional: training use is not documented, so it cannot receive resumes.",
+        scope="account",
+        retention="inference not retained by default; <=30d abuse/reliability logs; ZDR available",
+        trains_on_content=False,
+        capability_verified_on="2026-12-01",
+        notes=(
+            "Training prohibition verified in Groq Services Agreement §4.2 (2026-06-22). "
+            "Still not approved: free-tier ZDR, DPA and account controls remain open."
+        ),
     ),
     ModelSpec(
         provider="groq",
@@ -111,10 +115,14 @@ MODELS: tuple[ModelSpec, ...] = (
         free_tier=True,
         json_output=True,
         context_tokens=131_072,
-        scope="model",
-        retention="<=30d abuse logs; ZDR available",
-        trains_on_content="unknown",
-        notes="Conditional: training use is not documented, so it cannot receive resumes.",
+        scope="account",
+        retention="inference not retained by default; <=30d abuse/reliability logs; ZDR available",
+        trains_on_content=False,
+        capability_verified_on="2026-12-01",
+        notes=(
+            "Training prohibition verified in Groq Services Agreement §4.2 (2026-06-22). "
+            "Still not approved: free-tier ZDR, DPA and account controls remain open."
+        ),
     ),
 )
 

@@ -5,9 +5,13 @@ import {
   ArrowUpRight,
   BriefcaseBusiness,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   Clock,
+  FileText,
   Inbox,
+  ListTodo,
+  MailPlus,
   Plus,
   Send,
   Sparkles,
@@ -18,11 +22,12 @@ import {
 import { Link } from "react-router-dom";
 
 import { useAuth } from "@/auth/AuthProvider";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/ui/Feedback";
 import { Card, PageHeader, SectionTitle } from "@/components/ui/Layout";
 import { STATUS_DOT, STATUS_LABEL, STATUS_ORDER } from "@/lib/constants";
-import { formatDate, formatDateTime, formatRelative, greeting, pluralize } from "@/lib/format";
+import { formatDate, formatRelative, greeting, pluralize } from "@/lib/format";
 import { useDashboard } from "@/lib/queries";
 import type { ApplicationStatus, Dashboard } from "@/lib/types";
 
@@ -69,6 +74,120 @@ function MetricCard({
 function percent(rate: number | null): string {
   if (rate == null) return "—";
   return `${Math.round(rate * 100)}%`;
+}
+
+function TodayOverview({ data }: { data: Dashboard }) {
+  const progress = Math.min(100, Math.round(data.weekly_target_progress * 100));
+  const stats: { label: string; value: number; tone?: "danger" | "warning" }[] = [
+    { label: "Applied today", value: data.applied_today },
+    {
+      label: "Follow-ups due today",
+      value: data.follow_ups.due_today,
+      tone: data.follow_ups.due_today ? "warning" : undefined,
+    },
+    {
+      label: "Overdue follow-ups",
+      value: data.follow_ups.overdue,
+      tone: data.follow_ups.overdue ? "danger" : undefined,
+    },
+    { label: "Upcoming interviews", value: data.interviews_scheduled },
+    {
+      label: "Tasks due today",
+      value: data.tasks.due_today,
+      tone: data.tasks.due_today ? "warning" : undefined,
+    },
+  ];
+
+  return (
+    <Card className="p-5">
+      <SectionTitle
+        title="Today's job search"
+        hint="What you have done, what needs attention and what is next."
+        action={
+          <Link
+            to="/settings"
+            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+          >
+            Edit weekly target <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        }
+      />
+
+      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+        {stats.map((stat) => (
+          <div key={stat.label} className="rounded-xl border border-line bg-surface-2/50 px-3 py-2.5">
+            <p className="text-[11px] leading-tight text-subdued">{stat.label}</p>
+            <p
+              className={clsx(
+                "mt-1 text-xl font-semibold tabular-nums",
+                stat.tone === "danger"
+                  ? "text-danger"
+                  : stat.tone === "warning"
+                    ? "text-warning"
+                    : "text-fg",
+              )}
+            >
+              {stat.value}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-5 rounded-xl border border-line bg-surface-2/40 p-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <p className="text-sm font-medium text-fg">
+            Weekly target: {data.applied_this_week} / {data.weekly_target}
+          </p>
+          <p className="text-xs text-muted">
+            {percent(data.weekly_target_progress)} ·{" "}
+            {pluralize(data.weekly_target_remaining, "application")} remaining
+          </p>
+        </div>
+        <div
+          className="mt-2.5 h-2 overflow-hidden rounded-full bg-surface-3"
+          role="progressbar"
+          aria-label="Weekly application target progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progress}
+        >
+          <div
+            className={clsx(
+              "h-full rounded-full transition-[width]",
+              data.weekly_target_progress >= 1 ? "bg-success" : "bg-accent",
+            )}
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function QuickActions() {
+  const actions = [
+    { label: "Add application", to: "/applications?new=1", icon: <Plus className="h-4 w-4" /> },
+    { label: "Add job description", to: "/job-descriptions?new=1", icon: <FileText className="h-4 w-4" /> },
+    { label: "Add task", to: "/tasks", icon: <ListTodo className="h-4 w-4" /> },
+    { label: "Schedule interview", to: "/interviews?new=1", icon: <CalendarPlus className="h-4 w-4" /> },
+    { label: "Record follow-up", to: "/applications?view=board", icon: <MailPlus className="h-4 w-4" /> },
+  ];
+  return (
+    <Card className="px-5 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="mr-1 text-xs font-medium uppercase tracking-wide text-subdued">
+          Quick actions
+        </span>
+        {actions.map((action) => (
+          <Link key={action.label} to={action.to}>
+            <Button size="sm" variant="secondary" icon={action.icon}>
+              {action.label}
+            </Button>
+          </Link>
+        ))}
+      </div>
+    </Card>
+  );
 }
 
 function Pipeline({ data }: { data: Dashboard }) {
@@ -210,37 +329,64 @@ function Trend({ data }: { data: Dashboard }) {
   );
 }
 
-function Upcoming({ data }: { data: Dashboard }) {
+function UpcomingActivities({ data }: { data: Dashboard }) {
+  const kindLabel: Record<string, string> = {
+    follow_up: "Follow-up",
+    interview: "Interview",
+    task: "Task",
+  };
   return (
     <Card className="p-5">
       <SectionTitle
-        title="Upcoming interviews"
-        hint="Next conversations on the calendar."
+        title="Upcoming activities"
+        hint="Follow-ups, interviews and tasks in one urgent-first queue."
         action={
           <Link
-            to="/interviews"
+            to="/applications"
             className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
           >
-            All interviews <ArrowRight className="h-3.5 w-3.5" />
+            All applications <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         }
       />
-      {data.upcoming_interviews.length === 0 ? (
+      {data.upcoming_activities.length === 0 ? (
         <EmptyState
           className="py-8"
           icon={<CalendarClock className="h-5 w-5" />}
-          title="Nothing scheduled"
-          description="Schedule the next conversation from the interviews page and it will appear here."
+          title="Nothing due"
+          description="Schedule a follow-up, interview or task and it will appear here, most urgent first."
         />
       ) : (
-        <ul className="mt-4 space-y-3">
-          {data.upcoming_interviews.map((interview) => (
-            <li key={interview.id} className="rounded-lg border border-line bg-surface-2/60 p-3">
-              <p className="text-sm font-medium text-fg">{interview.application_title}</p>
-              <p className="text-xs text-muted">{interview.company_name}</p>
-              <p className="mt-1.5 text-xs text-accent">
-                {formatDateTime(interview.scheduled_at)} · Round {interview.round_no}
-              </p>
+        <ul className="mt-4 divide-y divide-line">
+          {data.upcoming_activities.map((item) => (
+            <li key={`${item.kind}-${item.id}`} className="py-3 first:pt-1 last:pb-1">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-fg">
+                    {item.title}
+                    {item.application_title && (
+                      <span className="text-muted"> · {item.application_title}</span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted">
+                    {item.company_name ?? "No application"} ·{" "}
+                    {formatDate(item.due_on ?? item.due_at)}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Badge
+                    tone={item.is_overdue ? "danger" : item.kind === "interview" ? "accent" : "neutral"}
+                  >
+                    {item.is_overdue ? "Overdue" : kindLabel[item.kind]}
+                  </Badge>
+                  <Link
+                    to={item.application_id ? `/applications?open=${item.application_id}` : "/tasks"}
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    Open
+                  </Link>
+                </div>
+              </div>
             </li>
           ))}
         </ul>
@@ -278,6 +424,10 @@ function ActivityFeed({ data }: { data: Dashboard }) {
               <span className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-subdued">
                 {item.type === "note" ? (
                   <Inbox className="h-3 w-3" />
+                ) : item.type === "interview_scheduled" ? (
+                  <CalendarPlus className="h-3 w-3" />
+                ) : item.type === "follow_up_scheduled" ? (
+                  <MailPlus className="h-3 w-3" />
                 ) : item.type === "status_change" ? (
                   <ArrowUpRight className="h-3 w-3" />
                 ) : (
@@ -299,6 +449,16 @@ function ActivityFeed({ data }: { data: Dashboard }) {
                     </>
                   ) : item.type === "note" ? (
                     "Note added"
+                  ) : item.type === "interview_scheduled" ? (
+                    "Interview scheduled"
+                  ) : item.type === "follow_up_scheduled" ? (
+                    "Follow-up scheduled"
+                  ) : item.type === "follow_up_completed" ? (
+                    "Follow-up completed"
+                  ) : item.type === "created" ? (
+                    "Application created"
+                  ) : item.type === "archived" ? (
+                    "Application archived"
                   ) : (
                     "Application updated"
                   )}
@@ -464,6 +624,9 @@ export function DashboardPage() {
 
       {data.total_applications === 0 && <Onboarding />}
 
+      <TodayOverview data={data} />
+      <QuickActions />
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           label="Active applications"
@@ -474,14 +637,14 @@ export function DashboardPage() {
         <MetricCard
           label="Applied this month"
           value={data.applied_this_month}
-          hint={`${data.applied_this_week} submitted this week`}
+          hint={`${data.applied_today} today · ${data.applied_this_week} this week`}
           icon={<Send className="h-4 w-4" aria-hidden />}
           accent="teal"
         />
         <MetricCard
           label="Interviews scheduled"
           value={data.interviews_scheduled}
-          hint={`${data.by_status.find((row) => row.status === "interviewing")?.count ?? 0} applications in interviewing`}
+          hint={`${pluralize(data.interviews_upcoming_applications, "application")} with an upcoming interview`}
           icon={<CalendarClock className="h-4 w-4" aria-hidden />}
           accent="warning"
         />
@@ -502,7 +665,7 @@ export function DashboardPage() {
         <Pipeline data={data} />
         <Conversion data={data} />
         <Trend data={data} />
-        <Upcoming data={data} />
+        <UpcomingActivities data={data} />
         <ActivityFeed data={data} />
         <FocusList data={data} />
         <div className="xl:col-span-3">

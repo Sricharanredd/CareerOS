@@ -109,7 +109,7 @@ def me(owner: CurrentOwner):
 
 @router.patch("/me", response_model=OwnerProfile)
 def update_me(payload: OwnerUpdate, owner: CurrentOwner, db: DbSession):
-    for field in ("full_name", "timezone", "currency"):
+    for field in ("full_name", "timezone", "currency", "weekly_application_target"):
         value = getattr(payload, field)
         if value is not None:
             setattr(owner, field, value)

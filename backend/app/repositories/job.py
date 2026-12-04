@@ -106,6 +106,7 @@ def create(
     responsibilities: list[str] | None,
     notes: str | None,
     source_file_id: str | None,
+    structured_json: dict[str, Any] | None = None,
 ) -> JobDescription:
     jd = JobDescription(
         owner_id=owner_id,
@@ -114,6 +115,7 @@ def create(
         location=location,
         url=url,
         raw_text=raw_text,
+        structured_json=structured_json,
         seniority=seniority,
         employment_type=employment_type,
         required_skills=required_skills,

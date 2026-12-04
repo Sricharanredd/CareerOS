@@ -42,10 +42,11 @@ def test_free_tier_alone_is_not_privacy_approval():
     assert gemini.eligible_for_resume is False
 
 
-def test_unknown_training_policy_never_carries_resume_data():
+def test_groq_training_is_documented_but_not_approval():
     for spec in models_for("groq"):
-        assert spec.trains_on_content == "unknown"
+        assert spec.trains_on_content is False
         assert spec.privacy_approved is False
+        assert spec.eligible_for_resume is False
         assert RESUME_DATA_CLASS not in spec.approved_data_classes
 
 
@@ -138,6 +139,30 @@ def test_adapter_builder_returns_gemini_only_when_configured():
     )
     assert build_adapter("gemini", unconfigured) is None
     assert build_adapter("openai", configured) is None
+
+
+def test_adapter_builder_returns_groq_only_when_enabled_and_configured():
+    configured = SimpleNamespace(
+        ai_groq_enabled=True,
+        groq_api_key="gsk_test_placeholder",
+        groq_model="openai/gpt-oss-120b",
+        ai_timeout_seconds=30,
+    )
+    built = build_adapter("groq", configured)
+    assert built is not None
+    assert built.name == "groq"
+    assert built.model == "openai/gpt-oss-120b"
+    assert built.scope == "account"
+
+    assert build_adapter("groq", SimpleNamespace(ai_groq_enabled=False)) is None
+    assert build_adapter("groq", SimpleNamespace(ai_groq_enabled=True, groq_api_key="")) is None
+    assert (
+        build_adapter(
+            "groq",
+            SimpleNamespace(ai_groq_enabled=True, groq_api_key="not-a-groq-key"),
+        )
+        is None
+    )
 
 
 def test_gemini_no_longer_repairs_internally(monkeypatch):

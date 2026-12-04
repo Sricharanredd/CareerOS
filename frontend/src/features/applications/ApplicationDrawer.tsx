@@ -28,11 +28,12 @@ import { Field, Input, Select, Textarea } from "@/components/ui/Form";
 import { ConfirmDialog, Drawer } from "@/components/ui/Overlay";
 import { Tabs } from "@/components/ui/Tabs";
 import { useToast } from "@/components/ui/Toast";
+import { ReadinessPanel } from "@/features/applications/ReadinessPanel";
+import { JobFitPanel } from "@/features/jobDescriptions/JobFitPanel";
 import {
   ALLOWED_TRANSITIONS,
   EMPLOYMENT_TYPE_LABEL,
   FOLLOW_UP_CHANNEL_LABEL,
-  FOLLOW_UP_STATUS_LABEL,
   STATUS_LABEL,
   WORK_MODE_LABEL,
 } from "@/lib/constants";
@@ -55,7 +56,13 @@ import {
   useFollowUps,
   useUpdateFollowUp,
 } from "@/lib/queries";
-import type { ApplicationStatus, FollowUp, FollowUpChannel, TimelineEvent } from "@/lib/types";
+import type {
+  ApplicationStatus,
+  FollowUp,
+  FollowUpChannel,
+  FollowUpState,
+  TimelineEvent,
+} from "@/lib/types";
 
 const EVENT_ICON: Record<string, React.ReactNode> = {
   created: <PlusCircle className="h-3.5 w-3.5" />,
@@ -63,6 +70,25 @@ const EVENT_ICON: Record<string, React.ReactNode> = {
   updated: <Pencil className="h-3.5 w-3.5" />,
   note: <StickyNote className="h-3.5 w-3.5" />,
   archived: <Archive className="h-3.5 w-3.5" />,
+};
+
+const FOLLOW_UP_STATE_LABEL: Record<FollowUpState, string> = {
+  upcoming: "Upcoming",
+  due_today: "Due today",
+  overdue: "Overdue",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+
+const FOLLOW_UP_STATE_TONE: Record<
+  FollowUpState,
+  "neutral" | "accent" | "success" | "warning" | "danger"
+> = {
+  upcoming: "accent",
+  due_today: "warning",
+  overdue: "danger",
+  completed: "success",
+  cancelled: "neutral",
 };
 
 function eventText(event: TimelineEvent): string {
@@ -122,7 +148,9 @@ export function ApplicationDrawer({
   const query = useApplication(applicationId);
   const navigate = useNavigate();
   const toast = useToast();
-  const [tab, setTab] = useState<"overview" | "follow-ups" | "timeline">("overview");
+  const [tab, setTab] = useState<"overview" | "follow-ups" | "fit" | "readiness" | "timeline">(
+    "overview",
+  );
   const [note, setNote] = useState("");
   const [target, setTarget] = useState<ApplicationStatus | "">("");
   const [moveNote, setMoveNote] = useState("");
@@ -130,6 +158,8 @@ export function ApplicationDrawer({
   const [followUpDue, setFollowUpDue] = useState(defaultFollowUpDate);
   const [followUpChannel, setFollowUpChannel] = useState<FollowUpChannel>("email");
   const [followUpNotes, setFollowUpNotes] = useState("");
+  const [recruiterName, setRecruiterName] = useState("");
+  const [templateBody, setTemplateBody] = useState("");
 
   const addNote = useAddNote(applicationId ?? "");
   const changeStatus = useChangeStatus(applicationId ?? "");
@@ -149,6 +179,8 @@ export function ApplicationDrawer({
     setFollowUpDue(defaultFollowUpDate());
     setFollowUpChannel("email");
     setFollowUpNotes("");
+    setRecruiterName("");
+    setTemplateBody("");
   }, [applicationId]);
 
   const application = query.data;
@@ -223,11 +255,53 @@ export function ApplicationDrawer({
         status === "done"
           ? "Follow-up marked done."
           : status === "skipped"
-            ? "Follow-up skipped."
+            ? "Follow-up cancelled."
             : "Follow-up reopened.",
       );
     } catch (caught) {
       toast.error(errorMessage(caught));
+    }
+  }
+
+  async function rescheduleFollowUp(followUp: FollowUp, dueOn: string) {
+    if (!dueOn || dueOn === followUp.due_on.slice(0, 10)) return;
+    try {
+      await updateFollowUp.mutateAsync({ id: followUp.id, payload: { due_on: dueOn } });
+      toast.success("Follow-up rescheduled.");
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    }
+  }
+
+  function generateTemplate() {
+    if (!application) return;
+    const previousDone = (followUps.data?.items ?? [])
+      .filter((item) => item.state === "completed" && item.done_at)
+      .sort((a, b) => (b.done_at ?? "").localeCompare(a.done_at ?? ""))[0];
+    const previous = previousDone?.done_at ?? application.applied_on;
+    const recruiter = recruiterName.trim() || "Hiring team";
+    const lines = [
+      `Hi ${recruiter},`,
+      "",
+      `I wanted to follow up on my application for ${application.title} at ${application.company.name}.`,
+    ];
+    if (previous) lines.push(`My previous note was around ${formatDate(previous)}.`);
+    lines.push(
+      "",
+      "I am still very interested and happy to share anything else that would help.",
+      "",
+      "Best regards,",
+    );
+    setTemplateBody(lines.join("\n"));
+  }
+
+  async function copyTemplate() {
+    if (!templateBody.trim()) return;
+    try {
+      await navigator.clipboard.writeText(templateBody);
+      toast.success("Message copied.");
+    } catch {
+      toast.error("Copy failed. Select the text and copy it manually.");
     }
   }
 
@@ -318,6 +392,10 @@ export function ApplicationDrawer({
                 label: "Follow-ups",
                 count: followUps.data?.total ?? 0,
               },
+              ...(application.job_description
+                ? [{ value: "fit" as const, label: "Fit" }]
+                : []),
+              { value: "readiness", label: "Readiness" },
               { value: "timeline", label: "Timeline", count: application.events.length },
             ]}
             value={tab}
@@ -563,6 +641,44 @@ export function ApplicationDrawer({
                 </div>
               )}
 
+              <details className="rounded-xl border border-line bg-surface-2/40 p-4">
+                <summary className="cursor-pointer text-[13px] font-medium text-fg">
+                  Follow-up message template
+                </summary>
+                <p className="mt-1 text-xs text-subdued">
+                  Built from this application only. No AI call. Edit the text, then copy it.
+                </p>
+                <Field label="Recruiter name" htmlFor="template-recruiter" className="mt-3">
+                  <Input
+                    id="template-recruiter"
+                    maxLength={120}
+                    placeholder="Optional — defaults to Hiring team"
+                    value={recruiterName}
+                    onChange={(event) => setRecruiterName(event.target.value)}
+                  />
+                </Field>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" onClick={generateTemplate}>
+                    Generate template
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!templateBody.trim()}
+                    onClick={() => void copyTemplate()}
+                  >
+                    Copy
+                  </Button>
+                </div>
+                <Textarea
+                  className="mt-3"
+                  rows={7}
+                  value={templateBody}
+                  placeholder="Generate a template, then edit it before copying."
+                  onChange={(event) => setTemplateBody(event.target.value)}
+                />
+              </details>
+
               {followUps.isLoading ? (
                 <LoadingBlock label="Loading follow-ups…" />
               ) : followUps.isError ? (
@@ -593,20 +709,9 @@ export function ApplicationDrawer({
                               Due {formatDate(followUp.due_on)}
                             </span>
                             <Badge tone="neutral">{FOLLOW_UP_CHANNEL_LABEL[followUp.channel]}</Badge>
-                            <Badge
-                              tone={
-                                followUp.status === "done"
-                                  ? "success"
-                                  : followUp.status === "skipped"
-                                    ? "warning"
-                                    : followUp.is_overdue
-                                      ? "danger"
-                                      : "accent"
-                              }
-                            >
-                              {FOLLOW_UP_STATUS_LABEL[followUp.status]}
+                            <Badge tone={FOLLOW_UP_STATE_TONE[followUp.state]}>
+                              {FOLLOW_UP_STATE_LABEL[followUp.state]}
                             </Badge>
-                            {followUp.is_overdue && <Badge tone="danger">Overdue</Badge>}
                           </div>
                           {followUp.notes && (
                             <p className="mt-1 whitespace-pre-wrap text-xs text-muted">{followUp.notes}</p>
@@ -615,6 +720,20 @@ export function ApplicationDrawer({
                             <p className="mt-1 text-[11px] text-subdued">
                               Completed {formatRelative(followUp.done_at)}
                             </p>
+                          )}
+                          {followUp.status === "pending" && (
+                            <label className="mt-2 flex items-center gap-2 text-[11px] text-subdued">
+                              Reschedule
+                              <Input
+                                type="date"
+                                className="h-8 w-36 text-xs"
+                                value={followUp.due_on.slice(0, 10)}
+                                disabled={updateFollowUp.isPending}
+                                onChange={(event) =>
+                                  void rescheduleFollowUp(followUp, event.target.value)
+                                }
+                              />
+                            </label>
                           )}
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
@@ -636,7 +755,7 @@ export function ApplicationDrawer({
                                 onClick={() => void setFollowUpStatus(followUp, "skipped")}
                                 disabled={updateFollowUp.isPending}
                               >
-                                Skip
+                                Cancel
                               </Button>
                             </>
                           ) : (
@@ -664,6 +783,13 @@ export function ApplicationDrawer({
                 </ul>
               )}
             </div>
+          ) : tab === "fit" && application.job_description ? (
+            <JobFitPanel
+              jobDescriptionId={application.job_description.id}
+              initialResumeVersionId={application.resume_version_id}
+            />
+          ) : tab === "readiness" ? (
+            <ReadinessPanel applicationId={application.id} />
           ) : (
             <ol className="relative space-y-4 border-l border-line pl-5">
               {application.events.length === 0 && (

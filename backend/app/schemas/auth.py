@@ -27,6 +27,7 @@ class OwnerProfile(ORMModel):
     timezone: str
     currency: str
     theme: Theme
+    weekly_application_target: int
     last_login_at: datetime | None
     created_at: datetime
 
@@ -36,6 +37,7 @@ class OwnerUpdate(BaseModel):
     timezone: str | None = Field(default=None, max_length=64)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     theme: Theme | None = None
+    weekly_application_target: int | None = Field(default=None, ge=1, le=200)
 
     @field_validator("currency")
     @classmethod

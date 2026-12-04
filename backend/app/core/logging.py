@@ -53,6 +53,7 @@ ALLOWED_LOG_FIELDS = frozenset(
         "quota",
         "failure_class",
         "delay_seconds",
+        "diagnostics",
         # request and process context
         "method",
         "path",

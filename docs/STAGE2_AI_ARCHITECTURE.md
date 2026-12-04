@@ -494,7 +494,10 @@ runs before breaker admission (see §11) so a quota rejection never burns the pr
 - Provider-level breaker covers auth/DNS-wide problems; model-level records cover one overloaded
   model. Ranking reads both.
 - No active probing: the half-open probe is a real user request.
-- Process-local only; multi-worker sharing is deferred to M7.
+- Process-local by default. `AI_SHARED_STATE_ENABLED=true` swaps both stores for the MySQL-backed
+  implementations (M7, ADR-021): two tables, one row lock per mutation, database UTC timing, and a
+  leased/fenced half-open probe so only one worker claims it. Admission fails closed if the database
+  is unavailable; recording stays best-effort. The default `false` path is byte-identical to B3.
 
 ## 10. Logging: allowlist only
 
@@ -573,8 +576,10 @@ this stage).
 Rules the code enforces:
 
 - **A 429 is not a billing event.** It costs nothing and never triggers a paid path.
-- **No cross-provider fallback.** Exhaustion blocks the selected provider and fails the job with
-  `provider_quota_exhausted`; no other provider is contacted. (Fallback is deferred and disabled.)
+- **No cross-provider fallback by default.** Exhaustion blocks the selected provider and fails the
+  job with `provider_quota_exhausted`; no other provider is contacted. Stage 5.1 adds an opt-in
+  `route_and_run_chain()` that may try another privacy-approved provider; it is off by default and
+  has one candidate in production because only Cloudflare is approved.
 - **Billing is not a fallback signal.** There is no code path that reads `openai_api_key` while
   `AI_FREE_ONLY=true`, and paid escalation additionally requires a positive `AI_MONTHLY_BUDGET_USD`
   which the requirement never sets.
@@ -825,12 +830,15 @@ flowchart TD
 - Admission is re-run immediately before every attempt, so a retry cannot bypass newly exhausted
   quota or an open breaker.
 
-### 14.3 No cross-provider fallback
+### 14.3 Cross-provider fallback (Stage 5.1, default off)
 
-The router ranks candidates but attempts **only the matched one**. `AI_ALLOW_CROSS_PROVIDER_FALLBACK`
-is accepted for forward compatibility and is never read to add candidates or attempts. A failure
-returns the provider's typed error; no resume content reaches another provider. Skipped candidates
-are recorded in `RouteDecision.skips` and logged at DEBUG, but never called.
+M4 ranked candidates but attempted **only the matched one**. Stage 5.1 adds
+`route_and_run_chain()`, enabled only when `AI_ROUTING_ENABLED` and
+`AI_ALLOW_CROSS_PROVIDER_FALLBACK` are both true. It rebuilds the decision before each provider slot
+and attempts only privacy-approved candidates, with per-provider retries and admission still owned by
+`app.ai.retry`. The default remains `false`, so the behaviour below is still the default and the M4
+error codes are unchanged. Only Cloudflare is approved today, so the chain has one candidate in
+production; failover itself is mock-verified. See `docs/STAGE5_1_AI_ROUTING_FAILOVER.md` and ADR-022.
 
 ### 14.4 Compatibility
 
@@ -844,7 +852,8 @@ retry policy, same error codes.
 |---|---|---|---|
 | **B1 — Refactor under Gemini** | error classes, `models.py` with privacy fields, `providers.py`, shared `validate_or_repair`. No routing, no new provider. | existing backend tests pass; a real job still records `provider=gemini`, same model, same `input_hash` | **Done** — 84 tests passed at the time, behaviour identical |
 | **B2 — Privacy gate + Cloudflare adapter** | `privacy.py`, `router.py`, Cloudflare adapter, `AI_*` settings, allowlist logging, data budgeting | gate tests; mocked adapter tests; full job flow on a mocked transport; a Gemini-only config fails `provider_privacy_denied` and sends nothing | **Done** — 137 tests passed at the time; live model response still unverified (edge 401) |
-| **B3 — Provider reliability and intelligent routing** | error taxonomy (M1), health + breaker (M2), quota lifecycle (M3), centralized router with admission ownership (M4), observability (M5), docs/rollout/rollback (M6) | M0–M6 complete; full suite green; routing-off parity; privacy gate first; fallback disabled; canary tests | **Done** — 350 backend tests pass; see `docs/STAGE2_B3_FINAL_REPORT.md` |
+| **B3 - Provider reliability and intelligent routing** | error taxonomy (M1), health + breaker (M2), quota lifecycle (M3), centralized router with admission ownership (M4), observability (M5), docs/rollout/rollback (M6) | M0-M6 complete; full suite green; routing-off parity; privacy gate first; fallback disabled; canary tests | **Done** - 350 backend tests passed at B3 completion; see `docs/STAGE2_B3_FINAL_REPORT.md` |
+| **M7 - Shared multi-worker state** | MySQL-backed `HealthStore`/`QuotaStore`, two tables + reversible migration, leased/fenced probe, fail-closed admission, `AI_SHARED_STATE_ENABLED` default `false` | cross-connection and concurrency tests; default path unchanged; migration downgrade/upgrade verified | **Done** - ADR-021; full suite 361 passed |
 | **B4 — Hardening** | rotate every key pasted in chat, `.env.example`, SETUP/ARCHITECTURE/DECISIONS updates (new ADR), production WARN verification | all keys rotated; paid model listed first is never called; docs match code | **Not started** |
 
 B3's original scope in this document was "additional providers (conditional)". The implemented B3
@@ -865,13 +874,15 @@ allowlist formatter), the startup privacy self-check, and active health probes. 
 required for the shipped single-provider behaviour.
 
 Explicitly out of scope for Stage 2: per-user metering, a UI provider selector, background retry
-scheduling, cross-user caching, embeddings, any paid tier, schema changes, and multi-worker shared
-state (M7).
+scheduling, cross-user caching, embeddings, any paid tier, and cross-provider fallback. Multi-worker
+shared state (M7) is implemented behind `AI_SHARED_STATE_ENABLED` by ADR-021; it adds only the two
+coordination tables and leaves the default in-memory path unchanged.
 
 ## 16. Testing strategy
 
 > **Historical B2 snapshot.** B3 supersedes this section; current coverage, exact counts and the
-> milestone gates are in `docs/STAGE2_B3_TEST_STRATEGY.md` (350 backend tests at B3 completion).
+> milestone gates are in `docs/STAGE2_B3_TEST_STRATEGY.md` (350 backend tests at B3 completion;
+> 361 after the M7 shared-state tests).
 
 **As built in B2** (exact counts in `docs/STAGE2_B2_IMPLEMENTATION_REPORT.md`): 137 tests pass, all
 provider calls mocked with `httpx.MockTransport`. Gate, adapter, selection, integration, logging and

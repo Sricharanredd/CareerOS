@@ -187,14 +187,25 @@ def delete_follow_up(db: Session, owner_id: str, follow_up_id: str) -> None:
 
 
 def follow_up_view(follow_up: FollowUp) -> FollowUpView:
+    if follow_up.status == FollowUpStatus.DONE:
+        state = "completed"
+    elif follow_up.status == FollowUpStatus.SKIPPED:
+        state = "cancelled"
+    elif follow_up.due_on < _today():
+        state = "overdue"
+    elif follow_up.due_on == _today():
+        state = "due_today"
+    else:
+        state = "upcoming"
     return FollowUpView(
         id=follow_up.id,
         application=_application_ref(follow_up.application),
         due_on=follow_up.due_on,
         channel=follow_up.channel,
         status=follow_up.status,
+        state=state,
         done_at=follow_up.done_at,
-        is_overdue=follow_up.status == FollowUpStatus.PENDING and follow_up.due_on < _today(),
+        is_overdue=state == "overdue",
         notes=follow_up.notes,
         created_at=follow_up.created_at,
         updated_at=follow_up.updated_at,
@@ -227,6 +238,9 @@ def create_interview(db: Session, owner_id: str, payload: InterviewCreate) -> In
         entity="interview",
         entity_id=interview.id,
     )
+    from app.services import interview_prep
+
+    interview_prep.seed_default_checklist(db, owner_id, interview.id)
     return repo.get_interview(db, owner_id, interview.id) or interview
 
 
@@ -244,6 +258,13 @@ def update_interview(
         "location",
         "link",
         "prep_notes",
+        "topics_to_revise",
+        "questions_to_ask",
+        "questions_asked",
+        "questions_unanswered",
+        "improvement_topics",
+        "self_assessment",
+        "next_steps",
         "outcome",
         "feedback",
     ):
@@ -290,6 +311,13 @@ def interview_view(interview: Interview) -> InterviewView:
         location=interview.location,
         link=interview.link,
         prep_notes=interview.prep_notes,
+        topics_to_revise=interview.topics_to_revise,
+        questions_to_ask=interview.questions_to_ask,
+        questions_asked=interview.questions_asked,
+        questions_unanswered=interview.questions_unanswered,
+        improvement_topics=interview.improvement_topics,
+        self_assessment=interview.self_assessment,
+        next_steps=interview.next_steps,
         outcome=interview.outcome,
         feedback=interview.feedback,
         is_upcoming=interview.scheduled_at >= _now(),

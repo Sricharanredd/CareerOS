@@ -3,8 +3,10 @@ import type {
   EmploymentType,
   FollowUpChannel,
   FollowUpStatus,
+  ImprovementStatus,
   InterviewOutcome,
   InterviewType,
+  QuestionCategory,
   SalaryPeriod,
   TaskPriority,
   TaskStatus,
@@ -173,9 +175,25 @@ export const INTERVIEW_TYPE_LABEL: Record<InterviewType, string> = {
 };
 
 export const INTERVIEW_OUTCOME_LABEL: Record<InterviewOutcome, string> = {
-  pending: "Pending",
+  pending: "Scheduled",
+  completed: "Completed",
   passed: "Passed",
-  failed: "Failed",
+  failed: "Rejected",
+  on_hold: "On hold",
   cancelled: "Cancelled",
   no_show: "No show",
+};
+
+export const QUESTION_CATEGORY_LABEL: Record<QuestionCategory, string> = {
+  technical: "Technical",
+  behavioral: "HR / Behavioral",
+  role_specific: "Role-specific",
+  project: "Project-based",
+  general: "General",
+};
+
+export const IMPROVEMENT_STATUS_LABEL: Record<ImprovementStatus, string> = {
+  not_started: "Not started",
+  in_progress: "In progress",
+  improved: "Improved",
 };

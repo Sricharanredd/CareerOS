@@ -21,6 +21,7 @@ from app.ai.base import (
     AnalysisRequest,
     ProviderAuthFailed,
     ProviderBlocked,
+    ProviderEmptyOutput,
     ProviderEntitlementDenied,
     ProviderError,
     ProviderInvalidModel,
@@ -215,7 +216,7 @@ def _interpret(response: httpx.Response) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, str) and value.strip():
         return value
-    raise ProviderInvalidOutput(EMPTY_MESSAGE)
+    raise ProviderEmptyOutput(EMPTY_MESSAGE)
 
 
 def _failure(body: dict[str, Any]) -> ProviderError:

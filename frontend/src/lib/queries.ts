@@ -5,25 +5,36 @@ import type {
   AnalysisJob,
   AnalysisStats,
   Analytics,
+  AnalyticsRangePreset,
   Application,
   ApplicationDetail,
   ApplicationInput,
   ApplicationStatus,
   ApplicationUpdate,
+  Assessment,
+  CareerAnalytics,
   Company,
   CompanyInput,
   CompanyOption,
   Dashboard,
   FollowUp,
   FollowUpInput,
+  ImprovementArea,
+  ImprovementAreaInput,
   Interview,
+  InterviewChecklist,
   InterviewInput,
+  InterviewQuestion,
+  InterviewQuestionInput,
   JobDescription,
+  JobDescriptionExtraction,
   JobDescriptionInput,
   JobDescriptionListItem,
   KanbanBoard,
   MetaResponse,
   Page,
+  Readiness,
+  ReadinessMark,
   Resume,
   ResumeDetail,
   ResumeScore,
@@ -56,10 +67,18 @@ export const keys = {
   analysisStats: ["analyses", "stats"] as const,
   resumeScores: ["analyses", "resume-scores"] as const,
   analytics: ["analytics"] as const,
+  careerAnalytics: (range: AnalyticsRangePreset) => ["analytics", "career", range] as const,
   tasks: (params: object) => ["tasks", params] as const,
   followUps: (params: Record<string, unknown>) => ["follow-ups", params] as const,
   interviews: (params: Record<string, unknown>) => ["interviews", params] as const,
+  interview: (id: string) => ["interview", id] as const,
+  interviewChecklist: (id: string) => ["interview-checklist", id] as const,
+  interviewQuestions: (params: Record<string, unknown>) => ["interview-questions", params] as const,
+  improvementAreas: (params: Record<string, unknown>) => ["improvement-areas", params] as const,
   timeEntries: (params: Record<string, unknown>) => ["time-entries", params] as const,
+  assessment: (jdId: string, resumeVersionId: string | null) =>
+    ["job-descriptions", jdId, "assessment", resumeVersionId ?? "none"] as const,
+  readiness: (appId: string) => ["applications", appId, "readiness"] as const,
 };
 
 export interface ApplicationFilters {
@@ -125,6 +144,7 @@ function useInvalidateApplications() {
     void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     void queryClient.invalidateQueries({ queryKey: ["companies"] });
     void queryClient.invalidateQueries({ queryKey: ["resumes"] });
+    void queryClient.invalidateQueries({ queryKey: ["job-descriptions"] });
   };
 }
 
@@ -297,6 +317,13 @@ export function useCreateJobFromFile() {
       return api.post<JobDescription>("/job-descriptions/from-file", form);
     },
     onSuccess: invalidate,
+  });
+}
+
+export function useExtractJobDescription() {
+  return useMutation({
+    mutationFn: (raw_text: string) =>
+      api.post<JobDescriptionExtraction>("/job-descriptions/extract", { raw_text }),
   });
 }
 
@@ -653,6 +680,18 @@ export function useCancelAnalysis() {
   });
 }
 
+export function useRetryAnalysis() {
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidateAnalyses();
+  return useMutation({
+    mutationFn: (id: string) => api.post<AnalysisJob>(`/analyses/${id}/retry`),
+    onSuccess: (data) => {
+      queryClient.setQueryData(keys.analysis(data.id), data);
+      invalidate();
+    },
+  });
+}
+
 export function useDeleteAnalysis() {
   const invalidate = useInvalidateAnalyses();
   return useMutation({
@@ -675,7 +714,18 @@ export interface TaskFilters {
 function useInvalidateProductivity() {
   const queryClient = useQueryClient();
   return () => {
-    for (const key of ["tasks", "follow-ups", "interviews", "time-entries", "dashboard", "analytics"]) {
+    for (const key of [
+      "tasks",
+      "follow-ups",
+      "interviews",
+      "interview",
+      "interview-checklist",
+      "interview-questions",
+      "improvement-areas",
+      "time-entries",
+      "dashboard",
+      "analytics",
+    ]) {
       void queryClient.invalidateQueries({ queryKey: [key] });
     }
   };
@@ -810,6 +860,14 @@ export function useInterviews(
   });
 }
 
+export function useInterview(id: string | null) {
+  return useQuery({
+    queryKey: keys.interview(id ?? "none"),
+    queryFn: () => api.get<Interview>(`/interviews/${id}`),
+    enabled: Boolean(id),
+  });
+}
+
 export function useCreateInterview() {
   const invalidate = useInvalidateProductivity();
   return useMutation({
@@ -839,6 +897,156 @@ export function useDeleteInterview() {
   const invalidate = useInvalidateProductivity();
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/interviews/${id}`),
+    onSuccess: invalidate,
+  });
+}
+
+// --- interview preparation -------------------------------------------------
+
+export function useInterviewChecklist(interviewId: string | null) {
+  return useQuery({
+    queryKey: keys.interviewChecklist(interviewId ?? "none"),
+    queryFn: () => api.get<InterviewChecklist>(`/interviews/${interviewId}/checklist`),
+    enabled: Boolean(interviewId),
+  });
+}
+
+export function useSeedInterviewChecklist() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: (interviewId: string) =>
+      api.post<InterviewChecklist>(`/interviews/${interviewId}/checklist/defaults`, {}),
+    onSuccess: invalidate,
+  });
+}
+
+export function useCreateChecklistItem() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: ({ interviewId, label }: { interviewId: string; label: string }) =>
+      api.post(`/interviews/${interviewId}/checklist`, { label }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateChecklistItem() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: { label?: string; completed?: boolean };
+    }) => api.patch(`/interview-checklist/${id}`, payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteChecklistItem() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/interview-checklist/${id}`),
+    onSuccess: invalidate,
+  });
+}
+
+export function useInterviewQuestions(
+  filters: {
+    category?: string;
+    prepared?: boolean;
+    interview_id?: string;
+    page?: number;
+  } = {},
+) {
+  return useQuery({
+    queryKey: keys.interviewQuestions(filters),
+    queryFn: () => {
+      const params = new URLSearchParams();
+      params.set("page", String(filters.page ?? 1));
+      params.set("page_size", "100");
+      if (filters.category) params.set("category", filters.category);
+      if (filters.prepared !== undefined) params.set("prepared", String(filters.prepared));
+      if (filters.interview_id) params.set("interview_id", filters.interview_id);
+      return api.get<Page<InterviewQuestion>>(`/interview-questions?${params.toString()}`);
+    },
+  });
+}
+
+export function useCreateInterviewQuestion() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: (payload: InterviewQuestionInput) =>
+      api.post<InterviewQuestion>("/interview-questions", payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateInterviewQuestion() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: Partial<InterviewQuestionInput>;
+    }) => api.patch<InterviewQuestion>(`/interview-questions/${id}`, payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteInterviewQuestion() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/interview-questions/${id}`),
+    onSuccess: invalidate,
+  });
+}
+
+export function useImprovementAreas(
+  filters: { status?: string; interview_id?: string; page?: number } = {},
+) {
+  return useQuery({
+    queryKey: keys.improvementAreas(filters),
+    queryFn: () => {
+      const params = new URLSearchParams();
+      params.set("page", String(filters.page ?? 1));
+      params.set("page_size", "100");
+      if (filters.status) params.set("status", filters.status);
+      if (filters.interview_id) params.set("interview_id", filters.interview_id);
+      return api.get<Page<ImprovementArea>>(`/improvement-areas?${params.toString()}`);
+    },
+  });
+}
+
+export function useCreateImprovementArea() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: (payload: ImprovementAreaInput) =>
+      api.post<ImprovementArea>("/improvement-areas", payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateImprovementArea() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: Partial<ImprovementAreaInput>;
+    }) => api.patch<ImprovementArea>(`/improvement-areas/${id}`, payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteImprovementArea() {
+  const invalidate = useInvalidateProductivity();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/improvement-areas/${id}`),
     onSuccess: invalidate,
   });
 }
@@ -893,5 +1101,51 @@ export function useAnalytics() {
   return useQuery({
     queryKey: keys.analytics,
     queryFn: () => api.get<Analytics>("/analytics"),
+  });
+}
+
+export function useCareerAnalytics(range: AnalyticsRangePreset) {
+  return useQuery({
+    queryKey: keys.careerAnalytics(range),
+    queryFn: () => api.get<CareerAnalytics>(`/analytics/career?range=${range}`),
+  });
+}
+
+// --- application intelligence ---------------------------------------------
+
+export function useAssessment(
+  jdId: string | null,
+  resumeVersionId: string | null,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: keys.assessment(jdId ?? "", resumeVersionId),
+    queryFn: () => {
+      const query = resumeVersionId
+        ? `?resume_version_id=${encodeURIComponent(resumeVersionId)}`
+        : "";
+      return api.get<Assessment>(`/job-descriptions/${jdId}/assessment${query}`);
+    },
+    enabled: Boolean(jdId) && enabled,
+  });
+}
+
+export function useReadiness(appId: string | null) {
+  return useQuery({
+    queryKey: keys.readiness(appId ?? ""),
+    queryFn: () => api.get<Readiness>(`/applications/${appId}/readiness`),
+    enabled: Boolean(appId),
+  });
+}
+
+export function useUpdateReadiness(appId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ item, state }: { item: string; state: ReadinessMark }) =>
+      api.patch<Readiness>(`/applications/${appId}/readiness`, { item, state }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(keys.readiness(appId), data);
+      void queryClient.invalidateQueries({ queryKey: keys.application(appId) });
+    },
   });
 }

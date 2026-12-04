@@ -10,6 +10,8 @@ from app.repositories import job as job_repo
 from app.schemas.common import Page
 from app.schemas.job import (
     JobDescriptionCreate,
+    JobDescriptionExtraction,
+    JobDescriptionExtractRequest,
     JobDescriptionListItem,
     JobDescriptionUpdate,
     JobDescriptionView,
@@ -88,6 +90,11 @@ def create_from_file(
         db, owner.id, company_id=company_id, title=title, upload=file
     )
     return JobDescriptionView.model_validate(jd)
+
+
+@router.post("/extract", response_model=JobDescriptionExtraction)
+def extract_job_description(payload: JobDescriptionExtractRequest):
+    return jd_service.extract(payload.raw_text)
 
 
 @router.get("/{jd_id}", response_model=JobDescriptionView)

@@ -29,6 +29,7 @@ import type {
   ApplicationInput,
   ApplicationStatus,
   EmploymentType,
+  NewJobDescriptionInput,
   SalaryPeriod,
   WorkMode,
 } from "@/lib/types";
@@ -109,12 +110,17 @@ function orNull(value: string): string | null {
   return trimmed ? trimmed : null;
 }
 
-function toPayload(state: FormState, duplicateOverride = false): ApplicationInput {
+function toPayload(
+  state: FormState,
+  duplicateOverride = false,
+  newJobDescription: NewJobDescriptionInput | null = null,
+): ApplicationInput {
   return {
     company_id: state.company_id,
     title: state.title.trim(),
     status: state.status,
-    jd_id: orNull(state.jd_id),
+    jd_id: newJobDescription ? null : orNull(state.jd_id),
+    new_job_description: newJobDescription,
     resume_version_id: orNull(state.resume_version_id),
     location: orNull(state.location),
     work_mode: (state.work_mode || null) as WorkMode | null,
@@ -152,6 +158,9 @@ export function ApplicationFormModal({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [duplicates, setDuplicates] = useState<Application[] | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [pasteNewJd, setPasteNewJd] = useState(false);
+  const [newJdTitle, setNewJdTitle] = useState("");
+  const [newJdText, setNewJdText] = useState("");
 
   const jobOptions = useJobOptions(form.company_id || undefined);
   const { versions: resumeVersions } = useAllResumeVersions(open && !editing);
@@ -177,6 +186,9 @@ export function ApplicationFormModal({
     setFormError(null);
     setErrors({});
     setDuplicates(null);
+    setPasteNewJd(false);
+    setNewJdTitle("");
+    setNewJdText("");
   }, [open, application, defaultStatus]);
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -200,10 +212,28 @@ export function ApplicationFormModal({
       return;
     }
 
-    const payload = toPayload(form, duplicateOverride);
+    let newJd: NewJobDescriptionInput | null = null;
+    if (!editing && pasteNewJd) {
+      if (!newJdTitle.trim()) {
+        setErrors({ new_jd_title: "Give the new job description a title." });
+        return;
+      }
+      if (!newJdText.trim()) {
+        setErrors({ new_jd_text: "Paste the job description text." });
+        return;
+      }
+      newJd = { title: newJdTitle.trim(), raw_text: newJdText.trim() };
+    }
+
+    const payload = toPayload(form, duplicateOverride, newJd);
     try {
       if (editing && application) {
-        const { status: _status, duplicate_override: _ignore, ...rest } = payload;
+        const {
+          status: _status,
+          duplicate_override: _ignore,
+          new_job_description: _newJd,
+          ...rest
+        } = payload;
         await updateApplication.mutateAsync(rest);
         toast.success("Application updated.");
       } else {
@@ -326,27 +356,70 @@ export function ApplicationFormModal({
           </div>
         )}
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Job description" hint="Link the JD to keep its context.">
-            <Select
-              value={form.jd_id}
-              onChange={(event) => set("jd_id", event.target.value)}
-              disabled={!form.company_id || jobOptions.isLoading}
-            >
-              <option value="">
-                {!form.company_id
-                  ? "Choose a company first"
-                  : jobOptions.data?.length
-                    ? "No job description"
-                    : "No job descriptions for this company"}
-              </option>
-              {jobOptions.data?.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.title}
+        <div className="space-y-4">
+          {!editing && (
+            <label className="flex items-center gap-2.5 text-sm text-fg">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-line-strong accent-[var(--accent)]"
+                checked={pasteNewJd}
+                onChange={(event) => {
+                  setPasteNewJd(event.target.checked);
+                  if (event.target.checked) set("jd_id", "");
+                }}
+              />
+              Paste a new job description
+            </label>
+          )}
+
+          {pasteNewJd && !editing ? (
+            <div className="space-y-4 rounded-xl border border-line bg-surface-2/40 p-3.5">
+              <Field label="New JD role title" required error={errors.new_jd_title}>
+                <Input
+                  placeholder="e.g. Staff Backend Engineer"
+                  maxLength={250}
+                  value={newJdTitle}
+                  onChange={(event) => setNewJdTitle(event.target.value)}
+                />
+              </Field>
+              <Field
+                label="Job description text"
+                required
+                error={errors.new_jd_text}
+                hint="Skills, location, experience and work mode are extracted when you save."
+              >
+                <Textarea
+                  rows={7}
+                  maxLength={200000}
+                  placeholder="Paste the full posting here…"
+                  value={newJdText}
+                  onChange={(event) => setNewJdText(event.target.value)}
+                />
+              </Field>
+            </div>
+          ) : (
+            <Field label="Job description" hint="Link the JD to keep its context, or leave blank.">
+              <Select
+                value={form.jd_id}
+                onChange={(event) => set("jd_id", event.target.value)}
+                disabled={!form.company_id || jobOptions.isLoading}
+              >
+                <option value="">
+                  {!form.company_id
+                    ? "Choose a company first"
+                    : jobOptions.data?.length
+                      ? "No job description"
+                      : "No job descriptions for this company"}
                 </option>
-              ))}
-            </Select>
-          </Field>
+                {jobOptions.data?.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.title}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+
           <Field label="Resume version" hint="The version you sent for this role.">
             <Select
               value={form.resume_version_id}

@@ -47,6 +47,8 @@ class AnalysisJob(UuidPkMixin, TimestampMixin, Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)
+    # Structural diagnostics only (stage, field paths, error types, lengths). Never raw output.
+    error_meta_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     started_at: Mapped[datetime | None] = mapped_column(timestamp_column())
     finished_at: Mapped[datetime | None] = mapped_column(timestamp_column())
 

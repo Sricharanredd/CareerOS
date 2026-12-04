@@ -36,13 +36,16 @@ def test_unregistered_model_is_denied(ai_settings):
     assert approved_candidates(settings) == ()
 
 
-def test_unknown_training_policy_is_denied_even_when_training_is_allowed(ai_settings):
+def test_groq_training_is_documented_but_privacy_is_still_unverified(ai_settings):
     settings = ai_settings(
         ai_provider_order="groq",
         ai_approved_providers="groq",
         ai_allow_training_providers=True,
     )
-    assert "training_unknown" in denial_reasons(_spec("groq", GROQ), settings)
+    reasons = denial_reasons(_spec("groq", GROQ), settings)
+    assert "training_unknown" not in reasons
+    assert "data_class_not_approved" in reasons
+    assert "privacy_unverified" in reasons
     assert approved_candidates(settings) == ()
 
 

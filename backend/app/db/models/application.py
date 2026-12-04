@@ -72,6 +72,7 @@ class Application(UuidPkMixin, TimestampMixin, Base):
     salary_period: Mapped[SalaryPeriod | None] = mapped_column(enum_column(SalaryPeriod, length=16))
     source: Mapped[str | None] = mapped_column(String(120))
     notes: Mapped[str | None] = mapped_column(MEDIUMTEXT)
+    readiness_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     follow_up_on: Mapped[date | None] = mapped_column(Date)
     rejection_reason: Mapped[str | None] = mapped_column(MEDIUMTEXT)
     offer_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))

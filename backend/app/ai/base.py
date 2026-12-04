@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.ai.output import AnalysisOutput
 
@@ -11,9 +11,17 @@ from app.ai.output import AnalysisOutput
 class ProviderError(Exception):
     code = "provider_error"
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
+        # Safe, structural facts only. Never raw provider output, prompts or input text.
+        self.diagnostics = diagnostics or {}
         if code:
             self.code = code
 
@@ -52,6 +60,24 @@ class ProviderSchemaError(ProviderInvalidOutput):
     """The response parsed as JSON but did not match the expected shape."""
 
     code = "invalid_schema"
+
+
+class ProviderUnsupportedFormat(ProviderInvalidOutput):
+    """The response was valid JSON but not an object the analysis can use."""
+
+    code = "unsupported_response_format"
+
+
+class ProviderEmptyOutput(ProviderInvalidOutput):
+    """The provider returned no content at all."""
+
+    code = "empty_response"
+
+
+class ProviderTruncatedOutput(ProviderInvalidOutput):
+    """The response ended before the JSON object/array was complete."""
+
+    code = "truncated_response"
 
 
 class ProviderInvalidModel(ProviderError):
