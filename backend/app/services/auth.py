@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -45,6 +46,8 @@ from app.repositories import session as session_repo
 from app.services import audit
 
 GENERIC_LOGIN_ERROR = "Invalid email or password."
+
+logger = logging.getLogger("careeros.auth")
 
 _limiter: SlidingWindowLimiter | None = None
 _dummy_hash: str | None = None
@@ -274,10 +277,33 @@ def delete_account(db: Session, owner: Owner, *, password: str, confirmation: st
     from app.db.models import FileObject
 
     files = list(db.scalars(select(FileObject).where(FileObject.owner_id == owner.id)))
+
+    # Remove owner data child-first. The schema deliberately RESTRICTs file->version and
+    # company->application/JD for normal deletes, and MySQL's cascade order for the owner
+    # row is not guaranteed to respect those edges, so account deletion orders the
+    # statements itself instead of relying on one cascading DELETE.
+    db.execute(delete(Application).where(Application.owner_id == owner.id))
+    db.execute(delete(JobDescription).where(JobDescription.owner_id == owner.id))
+    db.execute(delete(AnalysisJob).where(AnalysisJob.owner_id == owner.id))
+    db.execute(
+        delete(ResumeVersion).where(
+            ResumeVersion.resume_id.in_(select(Resume.id).where(Resume.owner_id == owner.id))
+        )
+    )
+    db.execute(delete(Resume).where(Resume.owner_id == owner.id))
+    db.execute(delete(FileObject).where(FileObject.owner_id == owner.id))
     db.delete(owner)
     db.flush()
+
+    # Commit before touching storage. If the database rolled back after the files were
+    # unlinked, the owner would still have rows pointing at resumes that no longer exist.
+    # A file left behind by a failed unlink is the safer failure.
+    db.commit()
     for file_object in files:
-        storage.delete_file(file_object)
+        try:
+            storage.delete_file(file_object)
+        except OSError:
+            logger.warning("could not remove stored file", extra={"file_id": file_object.id})
 
 
 # ------------------------------------------------------------------- export

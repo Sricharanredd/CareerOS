@@ -6,6 +6,7 @@ import zipfile
 import docx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from app.services.storage import ZIP_MAX_ENTRIES, ZIP_MAX_ENTRY_BYTES
 
@@ -224,6 +225,40 @@ def test_resume_delete_when_unused(auth_client: TestClient):
     resume = upload(auth_client, name="Scratch").json()
     assert auth_client.delete(f"/api/v1/resumes/{resume['id']}").status_code == 204
     assert auth_client.get("/api/v1/resumes").json()["total"] == 0
+
+
+def test_resume_delete_commit_failure_keeps_file(
+    auth_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    resume = upload(auth_client, name="Commit fails").json()
+    file_id = resume["versions"][0]["file_id"]
+
+    def explode(_session) -> None:
+        raise RuntimeError("simulated commit failure")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Session, "commit", explode)
+        response = auth_client.delete(f"/api/v1/resumes/{resume['id']}")
+
+    assert response.status_code == 500
+    assert auth_client.get("/api/v1/resumes").json()["total"] == 1
+    assert auth_client.get(f"/api/v1/files/{file_id}/download").status_code == 200
+
+
+def test_delete_job_description_removes_its_source_file(auth_client: TestClient, company: dict):
+    created = auth_client.post(
+        "/api/v1/job-descriptions/from-file",
+        data={"company_id": company["id"], "title": "Backend Engineer"},
+        files={"file": ("jd.docx", docx_bytes(), DOCX_MIME)},
+    )
+    assert created.status_code == 201, created.text
+    jd = created.json()
+    file_id = jd["source_file_id"]
+    assert file_id
+    assert auth_client.get(f"/api/v1/files/{file_id}/download").status_code == 200
+
+    assert auth_client.delete(f"/api/v1/job-descriptions/{jd['id']}").status_code == 204
+    assert auth_client.get(f"/api/v1/files/{file_id}/download").status_code == 404
 
 
 @pytest.mark.parametrize("path", ["/api/v1/resumes?page_size=0", "/api/v1/resumes?page_size=500"])

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import UploadFile
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,8 @@ from app.schemas.resume import ResumeCreateMeta, ResumeVersionUpdate
 from app.services import storage
 
 MIN_USEFUL_CHARS = 120
+
+logger = logging.getLogger("careeros.resume")
 
 
 def list_page(
@@ -170,9 +174,17 @@ def delete(db: Session, owner_id: str, resume_id: str) -> None:
     # FileObjects use ON DELETE RESTRICT from resume_version, so they can only go
     # after the cascade above has removed the versions.
     for file_object in files:
-        storage.delete_file(file_object)
         db.delete(file_object)
     db.flush()
+
+    # Commit before unlinking. If the transaction rolled back after the files were
+    # removed, the resume rows would survive pointing at files that no longer exist.
+    db.commit()
+    for file_object in files:
+        try:
+            storage.delete_file(file_object)
+        except OSError:
+            logger.warning("could not remove stored file", extra={"file_id": file_object.id})
 
 
 def download_target(db: Session, owner_id: str, file_id: str):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 
 from fastapi import UploadFile
@@ -8,13 +9,15 @@ from sqlalchemy.orm import Session
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.security import utcnow
 from app.db.enums import EmploymentType, FileKind, WorkMode
-from app.db.models import JobDescription
+from app.db.models import FileObject, JobDescription
 from app.repositories import company as company_repo
 from app.repositories import job as job_repo
 from app.schemas.job import JobDescriptionCreate, JobDescriptionExtraction, JobDescriptionUpdate
 from app.services import job_fit, storage
 
 MIN_USEFUL_CHARS = 80
+
+logger = logging.getLogger("careeros.jobs")
 
 _LOCATION_LINE = re.compile(
     r"^\s*(?:location|based in|office location)\s*[:\-]\s*(.+?)\s*$",
@@ -193,8 +196,22 @@ def delete(db: Session, owner_id: str, jd_id: str) -> None:
             code="in_use",
             details={"applications": used},
         )
+    source_file = db.get(FileObject, jd.source_file_id) if jd.source_file_id else None
     db.delete(jd)
     db.flush()
+
+    # The upload only exists for this JD (1:1), so deletion must not leave it behind.
+    if source_file is None:
+        return
+    db.delete(source_file)
+    db.flush()
+    # Commit before unlinking so a rollback cannot leave the JD file row pointing at
+    # a file that is already gone.
+    db.commit()
+    try:
+        storage.delete_file(source_file)
+    except OSError:
+        logger.warning("could not remove stored file", extra={"file_id": source_file.id})
 
 
 def _require_company(db: Session, owner_id: str, company_id: str) -> None:
