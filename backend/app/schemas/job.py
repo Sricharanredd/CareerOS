@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.db.enums import EmploymentType, WorkMode
 from app.schemas.common import ORMModel
@@ -45,7 +45,10 @@ class JobDescriptionCreate(BaseModel):
 
 
 class JobDescriptionUpdate(BaseModel):
-    company_id: str | None = None
+    # PATCH accepts only these editable columns; unknown keys are a 422, not silently ignored.
+    model_config = ConfigDict(extra="forbid")
+
+    company_id: str | None = Field(default=None, min_length=1)
     title: str | None = Field(default=None, min_length=1, max_length=250)
     location: str | None = Field(default=None, max_length=200)
     url: str | None = Field(default=None, max_length=1000)
@@ -56,6 +59,41 @@ class JobDescriptionUpdate(BaseModel):
     required_skills: list[str] | None = None
     preferred_skills: list[str] | None = None
     responsibilities: list[str] | None = None
+
+    @field_validator("company_id")
+    @classmethod
+    def _company_id(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("company_id cannot be cleared.")
+        value = value.strip()
+        if not value:
+            raise ValueError("company_id cannot be empty.")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Job title cannot be cleared.")
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Job title is required.")
+        return value
+
+    @field_validator("raw_text", mode="before")
+    @classmethod
+    def _raw_text_not_null(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("raw_text cannot be cleared.")
+        return value
+
+    @field_validator("required_skills", "preferred_skills", "responsibilities")
+    @classmethod
+    def _clean_list(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned = [item.strip() for item in value if item and item.strip()]
+        return cleaned or None
 
 
 class JobDescriptionExtraction(BaseModel):

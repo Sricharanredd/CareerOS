@@ -119,6 +119,7 @@ def create_from_file(
     db: Session, owner_id: str, *, company_id: str, title: str, upload: UploadFile
 ) -> tuple[JobDescription, int]:
     _require_company(db, owner_id, company_id)
+    title = _clean_title(title)
     file_object, payload = storage.save_upload(
         db, owner_id=owner_id, kind=FileKind.JOB_DESCRIPTION, upload=upload
     )
@@ -201,3 +202,10 @@ def _require_company(db: Session, owner_id: str, company_id: str) -> None:
 
     if company_repo.get(db, owner_id, company_id) is None:
         raise Invalid("Select a company that belongs to this account.", code="invalid_company")
+
+
+def _clean_title(title: str) -> str:
+    cleaned = " ".join(title.split())
+    if not cleaned:
+        raise UnprocessableError("Job title is required.", code="invalid_title")
+    return cleaned

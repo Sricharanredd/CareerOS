@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import io
+import zipfile
 
 import docx
 import pytest
 from fastapi.testclient import TestClient
+
+from app.services.storage import ZIP_MAX_ENTRIES, ZIP_MAX_ENTRY_BYTES
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 RESUME_TEXT = (
     "Sri Charan — Backend Engineer\n"
@@ -113,6 +118,64 @@ def test_rejects_executable_disguised_as_docx(auth_client: TestClient):
         files={"file": ("resume.docx", b"MZ\x90\x00binary\x00payload", "application/msword")},
     )
     assert response.status_code == 422
+
+
+def _zip_bytes(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _upload_zip(auth_client: TestClient, name: str, payload: bytes):
+    return auth_client.post(
+        "/api/v1/resumes",
+        data={"name": name},
+        files={"file": ("resume.docx", payload, DOCX_MIME)},
+    )
+
+
+def test_rejects_corrupt_zip_container(auth_client: TestClient):
+    response = _upload_zip(auth_client, "Corrupt", b"PK\x03\x04garbage")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_archive"
+
+
+def test_rejects_archive_with_too_many_entries(auth_client: TestClient):
+    payload = _zip_bytes({f"part{i}.xml": b"<x/>" for i in range(ZIP_MAX_ENTRIES + 1)})
+    response = _upload_zip(auth_client, "Many parts", payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "archive_rejected"
+
+
+def test_rejects_archive_with_suspicious_compression_ratio(auth_client: TestClient):
+    payload = _zip_bytes(
+        {
+            "word/document.xml": b"\x00" * (1024 * 1024),
+            "[Content_Types].xml": b"<Types/>",
+        }
+    )
+    response = _upload_zip(auth_client, "Compression bomb", payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "archive_rejected"
+
+
+def test_rejects_archive_with_oversized_entry(auth_client: TestClient):
+    payload = _zip_bytes({"word/document.xml": b"\x00" * (ZIP_MAX_ENTRY_BYTES + 1)})
+    response = _upload_zip(auth_client, "Oversized part", payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "archive_rejected"
+
+
+def test_rejects_job_description_file_with_blank_title(auth_client: TestClient, company: dict):
+    response = auth_client.post(
+        "/api/v1/job-descriptions/from-file",
+        data={"company_id": company["id"], "title": "   "},
+        files={"file": ("jd.docx", docx_bytes(), DOCX_MIME)},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_title"
 
 
 def test_rejects_empty_and_oversized_uploads(auth_client: TestClient):

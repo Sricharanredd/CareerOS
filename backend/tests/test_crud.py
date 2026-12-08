@@ -101,6 +101,47 @@ def test_job_description_update_and_archive(auth_client: TestClient, company: di
     assert auth_client.get("/api/v1/job-descriptions").json()["total"] == 0
 
 
+def test_job_description_update_rejects_invalid_fields(auth_client: TestClient, company: dict):
+    jd = auth_client.post(
+        "/api/v1/job-descriptions",
+        json={"company_id": company["id"], "title": "Engineer", "raw_text": JD_TEXT},
+    ).json()
+    path = f"/api/v1/job-descriptions/{jd['id']}"
+
+    blank_title = auth_client.patch(path, json={"title": "   "})
+    assert blank_title.status_code == 422
+    assert blank_title.json()["error"]["code"] == "validation_error"
+
+    for payload in (
+        {"title": None},
+        {"raw_text": None},
+        {"company_id": None},
+        {"company_id": "   "},
+        {"owner_id": "00000000-0000-0000-0000-000000000000"},
+    ):
+        response = auth_client.patch(path, json=payload)
+        assert response.status_code == 422, payload
+        assert response.json()["error"]["code"] == "validation_error"
+
+    unchanged = auth_client.get(path).json()
+    assert unchanged["title"] == "Engineer"
+    assert unchanged["raw_text"] == JD_TEXT
+
+
+def test_job_description_update_normalizes_title_and_lists(auth_client: TestClient, company: dict):
+    jd = auth_client.post(
+        "/api/v1/job-descriptions",
+        json={"company_id": company["id"], "title": "Engineer", "raw_text": JD_TEXT},
+    ).json()
+    response = auth_client.patch(
+        f"/api/v1/job-descriptions/{jd['id']}",
+        json={"title": "  Staff   Engineer  ", "required_skills": [" Go ", "", "  "]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["title"] == "Staff Engineer"
+    assert response.json()["required_skills"] == ["Go"]
+
+
 def test_application_lifecycle(auth_client: TestClient, company: dict):
     created = auth_client.post(
         "/api/v1/applications",

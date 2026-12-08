@@ -170,7 +170,7 @@ def run(job_id: str) -> None:
         except ProviderPrivacyDenied as exc:
             _fail(
                 db,
-                job,
+                job.id,
                 code=exc.code,
                 message=exc.message,
                 diagnostics={"stage": "privacy"},
@@ -179,7 +179,7 @@ def run(job_id: str) -> None:
         if provider is None:
             _fail(
                 db,
-                job,
+                job.id,
                 code="ai_not_configured",
                 message=AI_NOT_CONFIGURED,
                 diagnostics={"stage": "configuration"},
@@ -210,9 +210,10 @@ def run(job_id: str) -> None:
                 )
                 provider_name, model_name = provider.name, provider.model
 
-            db.refresh(job)
-            if job.status != AnalysisStatus.RUNNING:
-                return  # cancelled while the provider was working
+            current = _reload(db, job.id)
+            if current is None or current.status != AnalysisStatus.RUNNING:
+                return  # cancelled, superseded or deleted while the provider was working
+            job = current
             job.provider = provider_name
             job.model = model_name
             _store(db, job, output)
@@ -233,12 +234,13 @@ def run(job_id: str) -> None:
                 },
                 exc_info=False,
             )
-            _fail(db, job, code=exc.code, message=exc.message, diagnostics=exc.diagnostics)
+            _fail(db, job.id, code=exc.code, message=exc.message, diagnostics=exc.diagnostics)
         except Exception:  # pragma: no cover - defensive
             logger.exception("analysis crashed", extra={"job_id": job.id})
+            db.rollback()
             _fail(
                 db,
-                job,
+                job.id,
                 code="internal_error",
                 message="The analysis failed unexpectedly. Try again.",
                 diagnostics={"stage": "internal"},
@@ -400,6 +402,18 @@ def _fresh(db: Session, job: AnalysisJob) -> AnalysisJob:
     return loaded or job
 
 
+def _reload(db: Session, job_id: str) -> AnalysisJob | None:
+    """Re-read a job in this session, forcing fresh column values.
+
+    Returns None when another session deleted the row while the provider was working.
+    """
+    return db.scalar(
+        select(AnalysisJob)
+        .where(AnalysisJob.id == job_id)
+        .execution_options(populate_existing=True)
+    )
+
+
 def _load_version(db: Session, owner_id: str, version_id: str) -> ResumeVersion:
     version = db.scalar(
         select(ResumeVersion)
@@ -479,12 +493,20 @@ def _succeed(db: Session, job: AnalysisJob) -> None:
 
 def _fail(
     db: Session,
-    job: AnalysisJob,
+    job_id: str,
     *,
     code: str,
     message: str,
     diagnostics: dict | None = None,
 ) -> None:
+    """Record a failure only while the job is still running.
+
+    A cancel, a supersede or a delete that happened while the provider was working wins:
+    it must not be overwritten by a late provider result or error.
+    """
+    job = _reload(db, job_id)
+    if job is None or job.status != AnalysisStatus.RUNNING:
+        return
     job.status = AnalysisStatus.FAILED
     job.error_code = code[:64]
     job.error_message = message[:2000]

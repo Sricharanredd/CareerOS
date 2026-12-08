@@ -25,11 +25,60 @@ ZIP_MAGIC = b"PK\x03\x04"
 
 MAX_TEXT_CHARS = 400_000
 
+# DOCX is a ZIP container, so the upload cap alone does not bound decompression. These
+# limits are deliberately conservative for office documents and documented here rather
+# than exposed as settings: the trust boundary stays in one place. Raise them only if a
+# legitimate document is rejected.
+ZIP_MAX_ENTRIES = 512
+ZIP_MAX_ENTRY_BYTES = 32 * 1024 * 1024
+ZIP_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+ZIP_MAX_COMPRESSION_RATIO = 200
+
 
 @dataclass(frozen=True)
 class Sniffed:
     mime: str
     extension: str
+
+
+def _check_archive(archive: zipfile.ZipFile) -> set[str]:
+    """Reject archives that could expand into too much memory or CPU.
+
+    The checks read the central directory only; ``zipfile`` never decompresses more bytes
+    than the declared entry size, so these limits bound what python-docx can parse.
+    ``python-docx`` itself uses ``resolve_entities=False``, which disables XML entity
+    expansion.
+    """
+    infos = archive.infolist()
+    if len(infos) > ZIP_MAX_ENTRIES:
+        raise UnprocessableError(
+            "This document has too many embedded parts to process safely.",
+            code="archive_rejected",
+            details={"max_entries": ZIP_MAX_ENTRIES},
+        )
+
+    total = 0
+    for info in infos:
+        if info.file_size > ZIP_MAX_ENTRY_BYTES:
+            raise UnprocessableError(
+                "This document contains a part that is too large to process safely.",
+                code="archive_rejected",
+                details={"max_entry_bytes": ZIP_MAX_ENTRY_BYTES},
+            )
+        total += info.file_size
+        if total > ZIP_MAX_UNCOMPRESSED_BYTES:
+            raise UnprocessableError(
+                "This document expands to more data than can be processed safely.",
+                code="archive_rejected",
+                details={"max_uncompressed_bytes": ZIP_MAX_UNCOMPRESSED_BYTES},
+            )
+        if info.compress_size and info.file_size > info.compress_size * ZIP_MAX_COMPRESSION_RATIO:
+            raise UnprocessableError(
+                "This document has a suspicious compression ratio and was rejected.",
+                code="archive_rejected",
+                details={"max_compression_ratio": ZIP_MAX_COMPRESSION_RATIO},
+            )
+    return {info.filename for info in infos}
 
 
 def _sniff(prefix: bytes, payload: bytes, filename: str) -> Sniffed:
@@ -39,9 +88,17 @@ def _sniff(prefix: bytes, payload: bytes, filename: str) -> Sniffed:
     if prefix.startswith(ZIP_MAGIC):
         try:
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-                names = set(archive.namelist())
-        except zipfile.BadZipFile as exc:
-            raise UnprocessableError("The uploaded archive is corrupt.") from exc
+                names = _check_archive(archive)
+        except UnprocessableError:
+            raise
+        except (zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+            raise UnprocessableError(
+                "The uploaded archive is corrupt.", code="invalid_archive"
+            ) from exc
+        except (NotImplementedError, RuntimeError, ValueError, OSError) as exc:
+            raise UnprocessableError(
+                "The uploaded archive uses an unsupported format.", code="invalid_archive"
+            ) from exc
         if "word/document.xml" in names:
             return Sniffed(
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"
@@ -175,6 +232,23 @@ def _extract_pdf(payload: bytes) -> str:
 
 def _extract_docx(payload: bytes) -> str:
     try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            _check_archive(archive)
+    except UnprocessableError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        NotImplementedError,
+        RuntimeError,
+        ValueError,
+        OSError,
+    ) as exc:
+        raise UnprocessableError(
+            "The DOCX document could not be read.", code="invalid_docx"
+        ) from exc
+
+    try:
         import docx
 
         document = docx.Document(io.BytesIO(payload))
@@ -184,7 +258,9 @@ def _extract_docx(payload: bytes) -> str:
                 blocks.append(" | ".join(cell.text for cell in row.cells))
         return "\n".join(blocks)
     except Exception as exc:
-        raise UnprocessableError("The DOCX document could not be read.") from exc
+        raise UnprocessableError(
+            "The DOCX document could not be read.", code="invalid_docx"
+        ) from exc
 
 
 def _decode_text(payload: bytes) -> str:
