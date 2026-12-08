@@ -181,8 +181,11 @@ export function toQuery(params: Record<string, string | number | boolean | null 
   return query ? `?${query}` : "";
 }
 
-/** Authenticated binary download; the access token travels in a header, not the URL. */
-export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+/**
+ * Authenticated binary download; the access token travels in a header, not the URL.
+ * Refreshes and retries once on 401, like `request`; a failed refresh signs the user out.
+ */
+export async function downloadFile(path: string, fallbackName: string, retryOn401 = true): Promise<void> {
   const headers = new Headers();
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   let response: Response;
@@ -193,9 +196,10 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
     throw new ApiError(0, "network_error", networkFailureMessage());
   }
   reportApiReachability(true);
-  if (response.status === 401 && (await refreshSession()) === "ok") {
-    return downloadFile(path, fallbackName);
+  if (response.status === 401 && retryOn401 && (await refreshSession()) === "ok") {
+    return downloadFile(path, fallbackName, false);
   }
+  if (response.status === 401 && retryOn401) unauthorizedHandler?.();
   if (!response.ok) throw await ApiError.fromResponse(response);
 
   const disposition = response.headers.get("content-disposition") ?? "";

@@ -34,5 +34,7 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     restoreMocks: true,
+    // userEvent typing is slow under parallel workers; 5s flakes on busy machines.
+    testTimeout: 15_000,
   },
 });

@@ -234,7 +234,12 @@ export function ApplicationFormModal({
           new_job_description: _newJd,
           ...rest
         } = payload;
-        await updateApplication.mutateAsync(rest);
+        await updateApplication.mutateAsync({
+          ...rest,
+          rejection_reason: orNull(form.rejection_reason),
+          offer_amount: orNull(form.offer_amount),
+          offer_deadline: orNull(form.offer_deadline),
+        });
         toast.success("Application updated.");
       } else {
         await createApplication.mutateAsync(payload);
