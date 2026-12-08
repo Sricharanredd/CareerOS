@@ -9,6 +9,8 @@ import { InlineAlert, Spinner } from "@/components/ui/Feedback";
 import { Field, Input } from "@/components/ui/Form";
 import { errorMessage } from "@/lib/api";
 import { useMeta } from "@/lib/queries";
+import { ConnectionFallback } from "@/pwa/ConnectionFallback";
+import { ConnectivityBanner } from "@/pwa/PwaNotices";
 
 const HIGHLIGHTS = [
   {
@@ -52,6 +54,10 @@ export function LoginPage() {
 
   if (status === "authenticated") {
     return <Navigate to="/" replace />;
+  }
+
+  if (status === "unavailable") {
+    return <ConnectionFallback />;
   }
 
   async function onSubmit(event: FormEvent) {
@@ -132,6 +138,7 @@ export function LoginPage() {
 
       <section className="flex items-center justify-center px-5 py-12 sm:px-8">
         <div className="w-full max-w-sm">
+          <ConnectivityBanner className="mb-6" />
           <div className="mb-8 flex items-center gap-2.5 lg:hidden">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-accent to-teal text-white">
               <Compass className="h-5 w-5" aria-hidden />

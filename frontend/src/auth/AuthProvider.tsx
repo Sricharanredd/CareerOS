@@ -2,10 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { api, csrfHeaders, refreshSession, setAccessToken, setUnauthorizedHandler } from "@/lib/api";
+import { api, csrfHeaders, isNetworkError, refreshSession, setAccessToken, setUnauthorizedHandler } from "@/lib/api";
 import type { OwnerProfile, Theme, TokenResponse } from "@/lib/types";
 
-type AuthStatus = "loading" | "authenticated" | "anonymous";
+type AuthStatus = "loading" | "authenticated" | "anonymous" | "unavailable";
 
 interface AuthContextValue {
   status: AuthStatus;
@@ -15,6 +15,7 @@ interface AuthContextValue {
   updateOwner: (patch: Partial<Pick<OwnerProfile, "full_name" | "timezone" | "currency" | "theme" | "weekly_application_target">>) => Promise<OwnerProfile>;
   reloadOwner: () => Promise<void>;
   setTheme: (theme: Theme) => Promise<void>;
+  retrySession: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -48,28 +49,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null);
   }, [clearSession, queryClient]);
 
+  const bootstrap = useCallback(async (isCancelled: () => boolean = () => false) => {
+    setStatus("loading");
+    const result = await refreshSession();
+    if (isCancelled()) return;
+    if (result === "unauthorized") {
+      setStatus("anonymous");
+      return;
+    }
+    if (result === "unreachable") {
+      setStatus("unavailable");
+      return;
+    }
+    try {
+      const profile = await api.get<OwnerProfile>("/auth/me");
+      if (isCancelled()) return;
+      setOwner(profile);
+      setStatus("authenticated");
+    } catch (error) {
+      if (!isCancelled()) setStatus(isNetworkError(error) ? "unavailable" : "anonymous");
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      const refreshed = await refreshSession();
-      if (cancelled) return;
-      if (!refreshed) {
-        setStatus("anonymous");
-        return;
-      }
-      try {
-        const profile = await api.get<OwnerProfile>("/auth/me");
-        if (cancelled) return;
-        setOwner(profile);
-        setStatus("authenticated");
-      } catch {
-        if (!cancelled) setStatus("anonymous");
-      }
-    })();
+    void bootstrap(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [bootstrap]);
+
+  // A queued offline reload becomes useful again as soon as the network returns.
+  useEffect(() => {
+    if (status !== "unavailable") return;
+    const onOnline = () => void bootstrap();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [status, bootstrap]);
 
   useEffect(() => {
     const theme = owner?.theme ?? "system";
@@ -123,9 +139,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [reloadOwner, updateOwner],
   );
 
+  const retrySession = useCallback(() => {
+    void bootstrap();
+  }, [bootstrap]);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ status, owner, login, logout, updateOwner, reloadOwner, setTheme }),
-    [status, owner, login, logout, updateOwner, reloadOwner, setTheme],
+    () => ({ status, owner, login, logout, updateOwner, reloadOwner, setTheme, retrySession }),
+    [status, owner, login, logout, updateOwner, reloadOwner, setTheme, retrySession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

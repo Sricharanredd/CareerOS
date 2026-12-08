@@ -13,7 +13,7 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function renderModal() {
+function renderModal(postResponse?: () => Response) {
   const bodies: Record<string, unknown>[] = [];
   vi.stubGlobal(
     "fetch",
@@ -28,7 +28,7 @@ function renderModal() {
       }
       if (url.endsWith("/applications") && init?.method === "POST") {
         bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-        return json({ id: "a1" }, 201);
+        return postResponse ? postResponse() : json({ id: "a1" }, 201);
       }
       return json({});
     }),
@@ -74,5 +74,36 @@ describe("ApplicationFormModal new JD", () => {
       title: "Senior Backend",
       raw_text: "Five years of Python and SQL experience.",
     });
+  });
+
+  it("keeps typed values after a failed save and only resubmits on request", async () => {
+    const bodies = renderModal(() =>
+      json(
+        {
+          error: {
+            code: "server_error",
+            message: "Something went wrong on the server.",
+          },
+        },
+        500,
+      ),
+    );
+
+    const company = screen.getByLabelText(/^Company/);
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "Acme" })).toBeInTheDocument(),
+    );
+    await userEvent.selectOptions(company, "c1");
+
+    const title = screen.getByLabelText(/^Role title/);
+    await userEvent.type(title, "Data Engineer");
+    await userEvent.click(screen.getByRole("button", { name: /add application/i }));
+
+    expect(await screen.findByText("Something went wrong on the server.")).toBeInTheDocument();
+    expect(title).toHaveValue("Data Engineer");
+    expect(bodies).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: /add application/i }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
   });
 });

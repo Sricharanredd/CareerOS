@@ -2,6 +2,7 @@ import { Navigate, useLocation } from "react-router-dom";
 
 import { useAuth } from "@/auth/AuthProvider";
 import { Spinner } from "@/components/ui/Feedback";
+import { ConnectionFallback } from "@/pwa/ConnectionFallback";
 
 export function RequireAuth({ children }: { children: React.ReactNode }) {
   const { status } = useAuth();
@@ -14,6 +15,10 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
         Restoring your workspace…
       </div>
     );
+  }
+
+  if (status === "unavailable") {
+    return <ConnectionFallback />;
   }
 
   if (status === "anonymous") {

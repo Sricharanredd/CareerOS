@@ -27,6 +27,8 @@ import { IconButton } from "@/components/ui/Button";
 import { useOverlay } from "@/components/ui/Overlay";
 import { SegmentedControl } from "@/components/ui/Tabs";
 import type { Theme } from "@/lib/types";
+import { InstallMenuItem } from "@/pwa/InstallMenuItem";
+import { ConnectivityBanner } from "@/pwa/PwaNotices";
 
 type NavItem = { to: string; label: string; icon: LucideIcon; end?: boolean };
 
@@ -189,6 +191,7 @@ function UserMenu() {
             <p className="truncate text-xs text-muted">{owner.email}</p>
           </div>
           <div className="p-1.5">
+            <InstallMenuItem onDone={() => setOpen(false)} />
             <Link
               to="/settings"
               role="menuitem"
@@ -286,6 +289,7 @@ export function AppShell() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+          <ConnectivityBanner className="mb-5" />
           <Outlet />
         </main>
       </div>

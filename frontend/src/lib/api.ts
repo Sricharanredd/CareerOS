@@ -1,10 +1,11 @@
+import { reportApiReachability } from "@/lib/connectivity";
 import type { ApiErrorBody, TokenResponse } from "@/lib/types";
 
 const BASE = "/api/v1";
 const CSRF_COOKIE = "careeros_csrf";
 
 let accessToken: string | null = null;
-let refreshPromise: Promise<boolean> | null = null;
+let refreshPromise: Promise<RefreshResult> | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
 export class ApiError extends Error {
@@ -50,6 +51,13 @@ function defaultMessage(status: number): string {
   return "The request could not be completed.";
 }
 
+function networkFailureMessage(): string {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "You're offline. Reconnect and try again.";
+  }
+  return "Cannot reach the CareerOS server. Check that it is running and try again.";
+}
+
 export function setAccessToken(token: string | null): void {
   accessToken = token;
 }
@@ -73,26 +81,31 @@ export function csrfHeaders(): Record<string, string> {
   return token ? { "X-CSRF-Token": token } : {};
 }
 
-async function performRefresh(): Promise<boolean> {
+export type RefreshResult = "ok" | "unauthorized" | "unreachable";
+
+async function performRefresh(): Promise<RefreshResult> {
   const csrf = readCookie(CSRF_COOKIE);
-  if (!csrf) return false;
+  if (!csrf) return "unauthorized";
   try {
     const response = await fetch(`${BASE}/auth/refresh`, {
       method: "POST",
       credentials: "include",
       headers: { "X-CSRF-Token": csrf },
     });
-    if (!response.ok) return false;
+    reportApiReachability(true);
+    if (response.status === 401 || response.status === 403) return "unauthorized";
+    if (!response.ok) return "unreachable";
     const data = (await response.json()) as TokenResponse;
     accessToken = data.access_token;
-    return true;
+    return "ok";
   } catch {
-    return false;
+    reportApiReachability(false);
+    return "unreachable";
   }
 }
 
 /** Rotates the refresh token. Concurrent callers share one in-flight request. */
-export function refreshSession(): Promise<boolean> {
+export function refreshSession(): Promise<RefreshResult> {
   if (!refreshPromise) {
     refreshPromise = performRefresh().finally(() => {
       refreshPromise = null;
@@ -125,13 +138,14 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   try {
     response = await fetch(`${BASE}${path}`, { ...rest, body: payload, headers, credentials: "include" });
   } catch {
-    throw new ApiError(0, "network_error", "Cannot reach the CareerOS server. Is it running?");
+    reportApiReachability(false);
+    throw new ApiError(0, "network_error", networkFailureMessage());
   }
+  reportApiReachability(true);
 
   const isAuthPath = path.startsWith("/auth/");
   if (response.status === 401 && retryOn401 && !isAuthPath) {
-    const refreshed = await refreshSession();
-    if (refreshed) {
+    if ((await refreshSession()) === "ok") {
       return request<T>(path, { ...options, retryOn401: false });
     }
     unauthorizedHandler?.();
@@ -171,8 +185,15 @@ export function toQuery(params: Record<string, string | number | boolean | null 
 export async function downloadFile(path: string, fallbackName: string): Promise<void> {
   const headers = new Headers();
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-  const response = await fetch(`${BASE}${path}`, { headers, credentials: "include" });
-  if (response.status === 401 && (await refreshSession())) {
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, { headers, credentials: "include" });
+  } catch {
+    reportApiReachability(false);
+    throw new ApiError(0, "network_error", networkFailureMessage());
+  }
+  reportApiReachability(true);
+  if (response.status === 401 && (await refreshSession()) === "ok") {
     return downloadFile(path, fallbackName);
   }
   if (!response.ok) throw await ApiError.fromResponse(response);
@@ -197,6 +218,11 @@ export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return "Something went wrong.";
+}
+
+/** A request never reached the server (offline or backend down), rather than being rejected. */
+export function isNetworkError(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "network_error";
 }
 
 /** Validation details from a 422 come back as [{field, msg}]. */
