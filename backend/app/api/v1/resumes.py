@@ -154,7 +154,7 @@ def update_version(
     db: DbSession,
 ):
     resume = resume_service.get(db, owner.id, resume_id)
-    version = resume_service.update_version(db, owner.id, version_id, payload)
+    version = resume_service.update_version(db, owner.id, resume_id, version_id, payload)
     return _version_view(version, resume.current_version_id)
 
 

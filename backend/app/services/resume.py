@@ -138,10 +138,10 @@ def set_current(db: Session, owner_id: str, resume_id: str, version_id: str) -> 
 
 
 def update_version(
-    db: Session, owner_id: str, version_id: str, payload: ResumeVersionUpdate
+    db: Session, owner_id: str, resume_id: str, version_id: str, payload: ResumeVersionUpdate
 ) -> ResumeVersion:
     version = resume_repo.get_version(db, owner_id, version_id)
-    if version is None:
+    if version is None or version.resume_id != resume_id:
         raise NotFoundError("Resume version not found.")
     if payload.label is not None:
         version.label = payload.label

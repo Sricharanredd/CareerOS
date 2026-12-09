@@ -33,8 +33,13 @@ def create_session(
     return session
 
 
-def get_by_refresh_token(db: Session, raw_token: str) -> AuthSession | None:
-    return db.scalar(select(AuthSession).where(AuthSession.refresh_hash == hash_token(raw_token)))
+def get_by_refresh_token(
+    db: Session, raw_token: str, *, for_update: bool = False
+) -> AuthSession | None:
+    stmt = select(AuthSession).where(AuthSession.refresh_hash == hash_token(raw_token))
+    if for_update:
+        stmt = stmt.with_for_update()
+    return db.scalar(stmt)
 
 
 def get_by_id(db: Session, session_id: str) -> AuthSession | None:

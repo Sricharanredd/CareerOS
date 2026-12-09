@@ -223,7 +223,11 @@ def _extract_pdf(payload: bytes) -> str:
             code="pdf_invalid",
         ) from exc
     except Exception as exc:
-        logger.warning("Unexpected PDF extraction failure: %s", exc, exc_info=True)
+        logger.warning(
+            "unexpected pdf extraction failure",
+            extra={"exc_type": type(exc).__name__},
+            exc_info=True,
+        )
         raise UnprocessableError(
             "The PDF could not be processed. Re-export it as a text-based PDF and try again.",
             code="pdf_parse_failed",

@@ -108,14 +108,14 @@ def assert_mysql_8() -> str:
 
 
 def database_status() -> dict[str, object]:
+    """Liveness of the database only; the unauthenticated probe must not name it."""
     try:
         engine = get_engine()
         with engine.connect() as connection:
             connection.scalar(text("SELECT 1"))
-        url = make_url(str(engine.url))
-        return {"ok": True, "database": url.database, "host": url.host}
-    except Exception as exc:  # pragma: no cover - readiness only
-        return {"ok": False, "error": type(exc).__name__}
+        return {"ok": True}
+    except Exception:  # pragma: no cover - readiness only
+        return {"ok": False}
 
 
 def reset_engine_cache() -> None:

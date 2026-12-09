@@ -8,6 +8,7 @@ import jwt
 from fastapi import Depends, Header, Query, Request
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.errors import ForbiddenError, RateLimitError, UnauthorizedError
 from app.core.logging import owner_id_ctx
 from app.core.security import (
@@ -28,10 +29,21 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 def client_ip(request: Request) -> str | None:
+    """Client address, honouring X-Forwarded-For only from a trusted proxy.
+
+    Walk the header from the right: each trusted proxy appends the peer it saw, so the
+    first address that is not itself a trusted proxy is the real client.
+    """
+    direct = request.client.host if request.client else None
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:45]
-    return request.client.host if request.client else None
+    if not forwarded or direct not in get_settings().trusted_proxy_set:
+        return direct
+    hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+    trusted = get_settings().trusted_proxy_set
+    for hop in reversed(hops):
+        if hop not in trusted:
+            return hop[:45]
+    return direct
 
 
 def _bearer(request: Request) -> str:

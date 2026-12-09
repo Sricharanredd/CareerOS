@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     login_lockout_seconds: int = Field(default=300, ge=30, le=3600)
 
     cors_origins: str = "http://localhost:5173"
+    # Comma-separated proxy IPs whose X-Forwarded-For header may be trusted.
+    trusted_proxies: str = ""
     storage_dir: str = "./storage"
     max_upload_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024)
 
@@ -95,6 +97,19 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY still holds the example placeholder")
         return value
 
+    @model_validator(mode="after")
+    def _reject_unsafe_production_configuration(self) -> Settings:
+        if self.cookie_samesite == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SAMESITE=none requires COOKIE_SECURE=true")
+        if "*" in self.cors_origin_list:
+            raise ValueError("CORS_ORIGINS must list explicit origins, not '*'")
+        if self.careeros_env == "production":
+            if not self.cookie_secure:
+                raise ValueError("COOKIE_SECURE must be true in production")
+            if len(self.secret_key) < 32:
+                raise ValueError("SECRET_KEY must be at least 32 characters in production")
+        return self
+
     @property
     def is_test(self) -> bool:
         return self.careeros_env == "test"
@@ -106,6 +121,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def trusted_proxy_set(self) -> set[str]:
+        return {proxy.strip() for proxy in self.trusted_proxies.split(",") if proxy.strip()}
 
     @property
     def storage_path(self) -> Path:

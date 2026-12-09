@@ -151,7 +151,10 @@ def issue_session(
 
 
 def refresh(db: Session, *, raw_refresh: str, ip: str | None, user_agent: str | None) -> AuthResult:
-    session = session_repo.get_by_refresh_token(db, raw_refresh)
+    # Lock the row so two simultaneous refreshes cannot both rotate the same token. The
+    # second request then sees revoked_at and burns the family instead of issuing a
+    # second usable session.
+    session = session_repo.get_by_refresh_token(db, raw_refresh, for_update=True)
     if session is None:
         raise UnauthorizedError("Session expired. Sign in again.", code="invalid_refresh")
 

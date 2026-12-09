@@ -102,6 +102,21 @@ def test_switch_current_version(auth_client: TestClient):
     assert response.json()["current_version_no"] == 1
 
 
+def test_version_patch_is_scoped_to_its_resume(auth_client: TestClient):
+    first = upload(auth_client, name="Resume A").json()
+    second = upload(auth_client, name="Resume B").json()
+    foreign_version = second["versions"][0]["id"]
+    original_label = second["versions"][0]["label"]
+
+    response = auth_client.patch(
+        f"/api/v1/resumes/{first['id']}/versions/{foreign_version}",
+        json={"label": "Hijacked"},
+    )
+    assert response.status_code == 404
+    label = auth_client.get(f"/api/v1/resumes/{second['id']}").json()["versions"][0]["label"]
+    assert label == original_label
+
+
 def test_rejects_fake_pdf_by_signature(auth_client: TestClient):
     response = auth_client.post(
         "/api/v1/resumes",
